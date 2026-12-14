@@ -3,9 +3,13 @@
   "displayName": "%ext.displayName%",
   "description": "%ext.description%",
   "icon": "resources/marketplace-icon.png",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "publisher": "hjl0903",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/markho930903/vscode-project-switcher.git"
+  },
   "l10n": "./l10n",
   "main": "./dist/extension.js",
   "engines": {
@@ -635,7 +639,7 @@
     "build": "node esbuild.mjs",
     "watch": "node esbuild.mjs --watch",
     "test": "node --import tsx --test test/*.test.ts",
-    "package": "npm run build && npx vsce package --no-dependencies --allow-missing-repository"
+    "package": "npm run build && npx vsce package --no-dependencies"
   },
   "dependencies": {
     "jsonc-parser": "^3.3.1"
