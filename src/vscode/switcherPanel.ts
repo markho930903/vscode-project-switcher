@@ -87,7 +87,7 @@ export class ProjectSwitcherPanel implements vscode.Disposable {
       }
     );
 
-    panel.iconPath = vscode.Uri.joinPath(this.extensionUri, 'resources', 'activity-icon.svg');
+    panel.iconPath = vscode.Uri.joinPath(this.extensionUri, 'resources', 'marketplace-icon.png');
     const nonce = crypto.randomBytes(16).toString('base64');
     panel.webview.html = buildSwitcherPanelHtml({
       nonce,

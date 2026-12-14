@@ -11,6 +11,12 @@ exports.run = async () => {
   for (const { command } of manifest.contributes.commands) {
     assert.ok(registered.has(command), command);
   }
+  assert.equal(manifest.contributes.viewsContainers, undefined);
+  assert.equal(manifest.contributes.views, undefined);
+  const [action] = manifest.contributes.menus['editor/title'];
+  assert.match(action.group, /^navigation/);
+  await vscode.commands.executeCommand(action.command);
+  await vscode.commands.executeCommand('workbench.action.closeQuickOpen');
   await vscode.commands.executeCommand('projectSwitcher.refresh');
   await vscode.commands.executeCommand('projectSwitcher.openPanel');
   const panelTab = () => vscode.window.tabGroups.all.flatMap((group) => group.tabs)

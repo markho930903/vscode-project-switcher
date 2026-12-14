@@ -1,6 +1,5 @@
 import * as vscode from 'vscode';
 
-export type TreeClickAction = 'prompt' | 'switch' | 'newWindow' | 'none';
 export type SwitcherStyle = 'panel' | 'quickPick';
 
 export interface ProjectSwitcherConfig {
@@ -9,7 +8,6 @@ export interface ProjectSwitcherConfig {
   scanIgnore: string[];
   scanMarkers: string[];
   switcherStyle: SwitcherStyle;
-  treeClickAction: TreeClickAction;
   showGitBranch: boolean;
   showStatusBar: boolean;
   showNewWindowStatusBar: boolean;
@@ -19,7 +17,6 @@ export interface ProjectSwitcherConfig {
 
 export function getConfig(): ProjectSwitcherConfig {
   const cfg = vscode.workspace.getConfiguration('projectSwitcher');
-  const treeClickAction = cfg.get<string>('treeClickAction', 'prompt');
   return {
     scanRoots: cfg.get<string[]>('scanRoots', []),
     scanDepth: cfg.get<number>('scanDepth', 2),
@@ -45,10 +42,6 @@ export function getConfig(): ProjectSwitcherConfig {
       'build.gradle',
       'Makefile',
     ]),
-    treeClickAction:
-      treeClickAction === 'switch' || treeClickAction === 'newWindow' || treeClickAction === 'none'
-        ? treeClickAction
-        : 'prompt',
     switcherStyle: cfg.get<string>('switcherStyle', 'quickPick') === 'panel' ? 'panel' : 'quickPick',
     showGitBranch: cfg.get<boolean>('showGitBranch', true),
     showStatusBar: cfg.get<boolean>('showStatusBar', true),

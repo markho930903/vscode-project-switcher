@@ -5,7 +5,6 @@ import path from 'node:path';
 import { it } from 'node:test';
 import { runInNewContext } from 'node:vm';
 import { buildSync } from 'esbuild';
-import type { DataTransfer } from 'vscode';
 import { GitBranchCache } from '../src/core/git.js';
 import { ProjectStore } from '../src/core/store.js';
 import type { StateAdapter } from '../src/core/types.js';
@@ -17,7 +16,6 @@ const bundle = buildSync({
   stdin: {
     contents: `
       export * from './src/vscode/quickPick';
-      export * from './src/vscode/treeView';
       export * from './src/vscode/statusBar';`,
     resolveDir: process.cwd(),
   },
@@ -85,13 +83,11 @@ function setup(window = {}, workspaceOverrides: { workspaceFolders?: Array<{ uri
     require: (id: string) => id === 'vscode' ? vscode : require(id),
   });
   const views = mod.exports as typeof import('../src/vscode/quickPick.js')
-    & typeof import('../src/vscode/treeView.js')
     & typeof import('../src/vscode/statusBar.js');
   const data = new Map<string, unknown>();
-  let writes = 0;
   const adapter: StateAdapter = {
     get: <T>(key: string, fallback: T) => (data.get(key) as T) ?? fallback,
-    update(key, value) { data.set(key, value); writes++; },
+    update(key, value) { data.set(key, value); },
   };
   const store = new ProjectStore(adapter, adapter, '/home');
   const config = {
@@ -104,7 +100,6 @@ function setup(window = {}, workspaceOverrides: { workspaceFolders?: Array<{ uri
     store,
     config,
     git: new GitBranchCache(),
-    writes: () => writes,
     executedCommands,
     updateWorkspaceCalls,
     workspaceFolders,
@@ -164,31 +159,6 @@ it('reveals the added project even when it falls outside the current QuickPick f
   assert.equal(picker.activeItems[0].project?.name, 'old');
   await picker.trigger({ action: 'addProject' });
   assert.equal(picker.activeItems[0].project?.name, 'new');
-});
-
-it('skips hidden tree Git reads and writes one batch per drop before refreshing all views', async (t) => {
-  const { store, git, config, ProjectTreeDataProvider, writes } = setup();
-  const refresh = t.mock.fn();
-  const branch = t.mock.method(git, 'getBranch', async () => undefined);
-  const tree = new ProjectTreeDataProvider(store, git, () => config, 'grouped', undefined, refresh);
-  const group = await store.createGroup('Work');
-  await store.saveProject('/a', { pinned: true });
-  await store.saveProject('/b', { pinned: true });
-  tree.refresh();
-  tree.getChildren();
-  assert.equal(branch.mock.callCount(), 0);
-  tree.setVisible(true);
-  tree.refresh();
-  assert.equal(branch.mock.callCount(), 3);
-  const projects = store.getSnapshot([]).pinned;
-  const transfer = new Map([[tree.dragMimeTypes[0], { value: projects }]]) as unknown as DataTransfer;
-  const before = writes();
-  await tree.handleDrop(tree.findGroupNode(group.id), transfer);
-  assert.equal(writes() - before, 1);
-  assert.equal(refresh.mock.callCount(), 1);
-  assert.equal(store.getSnapshot([]).groups[0].projects.length, 2);
-  await tree.handleDrop(undefined, transfer);
-  assert.equal(store.getSnapshot([]).recent.length, 2);
 });
 
 it('does not reshow a disabled status bar when a pending branch lookup resolves', async (t) => {

@@ -1,20 +1,15 @@
+![ProjDeck — Switch projects in VS Code](resources/banner.jpg)
+
 # ProjDeck
 
-Fast, JetBrains IDEA-inspired project switching and workspace management with native VS Code controls and an optional two-pane Webview manager.
-
-## Key Features
-
-- **IDEA-Style Open Prompt & Instant Switching**: Click a project in the sidebar to choose *This Window*, *New Window*, or *Attach* (with one-click *Remember Choice* options), or use `Cmd+Alt+P` (`Ctrl+Alt+P`) for instant zero-flicker QuickPick switching with the previous project pre-focused.
-- **Dedicated New Window Quick Entries**: Launch projects or browse any folder directly in a new window via `Cmd+Enter` (`Ctrl+Enter`) inside QuickPick, the Status Bar `$(empty-window)` button, QuickPick mode toggle / Quick Actions, TreeView header & inline buttons, or `Cmd+Alt+N` (`Ctrl+Alt+N`).
-- **Auto-Focus on Add, Attach, and Switch**: Adding a new project directory reveals and focuses it immediately in the Projects TreeView (and in QuickPick when triggered from QuickPick); switching, opening in a new window, or attaching a folder automatically focuses the target directory in Explorer (`projectSwitcher.autoFocusOnChange`).
-- **Attach to Current Workspace**: Like JetBrains IDEA's *Attach*, merge another project folder into your current window's workspace with one click, and detach it cleanly when done.
-- **Instant Ping-Pong Switching**: Jump right back to the previous project with `Cmd+Alt+O` (`Ctrl+Alt+O`).
-- **Multi-Window Sync & Native Organization**: Automatically syncs state across open VS Code windows, displays live Git branches in both QuickPick and TreeView, supports drag-and-drop for projects and groups, multi-select batch actions, pruning missing paths, and JSON export/import.
-- **Bilingual Support**: Automatic English and Simplified Chinese (`zh-cn`) UI.
+Click the stacked cards in the upper-right corner of the editor to open the project picker. Type to filter projects, then press **Enter** to switch. The previous project is preselected so you can jump back quickly.
 
 ## Managing projects
 
-- Choose **ProjDeck** in the Activity Bar, or set `projectSwitcher.switcherStyle` to `panel` for the two-pane manager. QuickPick is the default.
+- **Open another window** with `Cmd+Enter` (`Ctrl+Enter` on Windows and Linux) in the picker. Use `Alt+Enter` to attach or detach a folder.
+- **Organize projects** with **ProjDeck: Open ProjDeck Panel** in the Command Palette. Set `projectSwitcher.switcherStyle` to `panel` to open the two-pane manager from the switching shortcuts. The editor button always opens the picker.
+- **Work across windows** with synced project lists, Git branch names, pinned projects and groups. Use the Command Palette to move or pin multiple projects at once.
+- **Switch without an open editor** using the status bar or keyboard shortcuts. English and Simplified Chinese are supported.
 - Configure `projectSwitcher.scanRoots` to discover projects automatically. Removing a discovered project hides it locally across rescans. Adding or opening it again makes it visible. The extension never deletes project files.
 - Pruning removes missing local paths from the saved list and recent history. Inaccessible paths are retained. Reconnect external drives before pruning, since an unmounted drive can appear missing.
 - Export saves the project list and groups. Import validates the entire file before applying it. Merge preserves existing records. Replace overwrites saved projects and groups after confirmation. Recent history and locally hidden discoveries are excluded from exports.

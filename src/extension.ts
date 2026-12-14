@@ -26,25 +26,12 @@ import {
   getPrimaryWorkspaceRawUri,
   openEmptyNewWindow,
   openInNewWindow,
-  openWithConfiguredAction,
   switchInCurrentWindow,
 } from './vscode/switcher.js';
-import {
-  ProjectTreeDataProvider,
-  type ProjectLocation,
-  type TreeNode,
-  type TreeViewMode,
-} from './vscode/treeView.js';
-
-const VIEW_MODE_KEY = 'projectSwitcher.viewMode';
 
 function extractProject(arg: unknown): ResolvedProject | undefined {
   if (!arg || typeof arg !== 'object') {
     return undefined;
-  }
-  const node = arg as Partial<TreeNode>;
-  if (node.kind === 'project' && node.project) {
-    return node.project;
   }
   if ('storedPath' in arg && 'id' in arg) {
     return arg as ResolvedProject;
@@ -66,17 +53,6 @@ function extractProjects(arg?: unknown, selected?: unknown): ResolvedProject[] {
   return result;
 }
 
-function extractGroup(arg: unknown): ProjectGroup | undefined {
-  if (!arg || typeof arg !== 'object') {
-    return undefined;
-  }
-  const node = arg as Partial<TreeNode>;
-  if (node.kind === 'group' && node.group) {
-    return node.group;
-  }
-  return undefined;
-}
-
 export function activate(context: vscode.ExtensionContext): void {
   if (typeof context.globalState.setKeysForSync === 'function') {
     context.globalState.setKeysForSync([SYNCED_STORE_KEY]);
@@ -93,78 +69,11 @@ export function activate(context: vscode.ExtensionContext): void {
   const focusStore = new FocusIntentStore(context.globalState);
   const gitCache = new GitBranchCache();
 
-  const initialMode = context.globalState.get<TreeViewMode>(VIEW_MODE_KEY, 'grouped');
-  const treeProvider = new ProjectTreeDataProvider(
-    store,
-    gitCache,
-    getConfig,
-    initialMode,
-    (mode) => {
-      void context.globalState.update(VIEW_MODE_KEY, mode);
-    },
-    () => refreshUI()
-  );
-
   const statusBar = new ProjectStatusBar(store, gitCache, getConfig);
 
-  const treeView = vscode.window.createTreeView('projectSwitcher.projects', {
-    treeDataProvider: treeProvider,
-    dragAndDropController: treeProvider,
-    showCollapseAll: true,
-    canSelectMany: true,
-  });
-
-  treeProvider.setVisible(treeView.visible);
-
-  const updateTreeDescription = () => {
-    treeView.description =
-      treeProvider.getViewMode() === 'recent'
-        ? vscode.l10n.t('Recent')
-        : vscode.l10n.t('Grouped');
-  };
-
   const refreshUI = () => {
-    updateTreeDescription();
-    treeProvider.refresh();
     void statusBar.update();
     switcherPanel.refreshIfOpen();
-  };
-
-  const revealProjectInTree = async (
-    projectId: string,
-    opts: { focus: boolean; preferredLocation?: ProjectLocation }
-  ): Promise<void> => {
-    if (!opts.focus && !treeView.visible) {
-      return;
-    }
-    treeProvider.ensureModel();
-    const node = treeProvider.findProjectNode(projectId, opts.preferredLocation);
-    if (!node) {
-      return;
-    }
-    await new Promise((resolve) => setTimeout(resolve, 60));
-    try {
-      await treeView.reveal(node, { select: true, focus: opts.focus, expand: true });
-    } catch {
-      // Ignore reveal errors when view container is unavailable or collapsed by host
-    }
-  };
-
-  const revealGroupInTree = async (groupId: string, focus: boolean): Promise<void> => {
-    if (!focus && !treeView.visible) {
-      return;
-    }
-    treeProvider.ensureModel();
-    const node = treeProvider.findGroupNode(groupId);
-    if (!node) {
-      return;
-    }
-    await new Promise((resolve) => setTimeout(resolve, 60));
-    try {
-      await treeView.reveal(node, { select: true, focus, expand: true });
-    } catch {
-      // Ignore reveal errors
-    }
   };
 
   const promptAddedProjectActions = (project: ResolvedProject) => {
@@ -240,11 +149,6 @@ export function activate(context: vscode.ExtensionContext): void {
         await focusDirectoryInExplorer(vscode.workspace.workspaceFolders?.[0]?.uri);
       }
     }
-
-    if (primary && cfg.autoFocusOnChange && treeView.visible) {
-      const primaryId = makeProjectId(toStoredPath(primary, homeDir));
-      await revealProjectInTree(primaryId, { focus: false, preferredLocation: 'current' });
-    }
   };
 
   const pickProjectInteractive = async (): Promise<ResolvedProject | undefined> => {
@@ -263,6 +167,30 @@ export function activate(context: vscode.ExtensionContext): void {
       { placeHolder: vscode.l10n.t('Switch Project') }
     );
     return picked?.project;
+  };
+
+  const pickGroup = async (arg?: unknown) => {
+    if (arg && typeof arg === 'object' && 'group' in arg) {
+      return arg.group as ProjectGroup;
+    }
+    store.reloadFromAdapters();
+    const picked = await vscode.window.showQuickPick(
+      store.getGroups().map((group) => ({ label: group.name, group })),
+      { placeHolder: vscode.l10n.t('Group') }
+    );
+    return picked?.group;
+  };
+
+  const pickProjects = async (arg?: unknown, selected?: unknown) => {
+    const projects = extractProjects(arg, selected);
+    if (projects.length) return projects;
+    store.reloadFromAdapters();
+    const items = store.getSnapshot(getActiveWorkspaceEntries()).allFlatRecent;
+    const picked = await vscode.window.showQuickPick(
+      items.map((project) => ({ label: project.displayName, description: project.shortPath, project })),
+      { canPickMany: true }
+    );
+    return picked?.map((item) => item.project) ?? [];
   };
 
   const addProjectFolder = async (opts?: {
@@ -286,14 +214,6 @@ export function activate(context: vscode.ExtensionContext): void {
     );
     const lastSavedId = saved.at(-1)?.id;
     refreshUI();
-
-    const cfg = getConfig();
-    if (!opts?.fromQuickPick && lastSavedId && cfg.autoFocusOnChange) {
-      await revealProjectInTree(lastSavedId, {
-        focus: true,
-        preferredLocation: opts?.groupId ? 'group' : 'recent',
-      });
-    }
 
     if (!opts?.fromQuickPick && lastSavedId) {
       const snapshot = store.getSnapshot(getActiveWorkspaceEntries());
@@ -326,10 +246,6 @@ export function activate(context: vscode.ExtensionContext): void {
     const lastSavedId = (await store.saveProject(uris[0].toString())).id;
     refreshUI();
 
-    const cfg = getConfig();
-    if (lastSavedId && cfg.autoFocusOnChange) {
-      await revealProjectInTree(lastSavedId, { focus: true, preferredLocation: 'recent' });
-    }
     if (lastSavedId) {
       const snapshot = store.getSnapshot(getActiveWorkspaceEntries());
       const resolved = snapshot.allFlatRecent.find((p) => p.id === lastSavedId);
@@ -372,11 +288,11 @@ export function activate(context: vscode.ExtensionContext): void {
         onChanged: refreshUI,
         onOpenFullPanel: (panelMode) => switcherPanel.show(panelMode),
         onRenameAlias: renameProjectAlias,
-        onMoveToGroup: (project) => moveProjectsToGroup([project], { revealInTree: false }),
+        onMoveToGroup: (project) => moveProjectsToGroup([project]),
         onRevealInOS: revealProjectInOS,
         onOpenTerminal: openProjectTerminal,
         onCopyPath: copyProjectPath,
-        onCreateGroup: () => createGroupInteractive({ revealInTree: false }),
+        onCreateGroup: createGroupInteractive,
       },
       { mode, focusStore }
     );
@@ -394,10 +310,7 @@ export function activate(context: vscode.ExtensionContext): void {
     refreshUI();
   };
 
-  const moveProjectsToGroup = async (
-    projects: ResolvedProject[],
-    opts?: { revealInTree?: boolean }
-  ): Promise<void> => {
+  const moveProjectsToGroup = async (projects: ResolvedProject[]): Promise<void> => {
     if (projects.length === 0) {
       return;
     }
@@ -439,15 +352,9 @@ export function activate(context: vscode.ExtensionContext): void {
 
     await store.updateProjects(projects, { groupId: targetGroupId });
     refreshUI();
-    if (opts?.revealInTree !== false && getConfig().autoFocusOnChange) {
-      await revealProjectInTree(projects[0].id, {
-        focus: false,
-        preferredLocation: targetGroupId ? 'group' : 'recent',
-      });
-    }
   };
 
-  const createGroupInteractive = async (opts?: { revealInTree?: boolean }): Promise<void> => {
+  const createGroupInteractive = async (): Promise<void> => {
     const name = await vscode.window.showInputBox({
       title: vscode.l10n.t('Group Name'),
       prompt: vscode.l10n.t('Enter new group name'),
@@ -457,11 +364,8 @@ export function activate(context: vscode.ExtensionContext): void {
     if (!name) {
       return;
     }
-    const created = await store.createGroup(name);
+    await store.createGroup(name);
     refreshUI();
-    if (opts?.revealInTree !== false && getConfig().autoFocusOnChange) {
-      await revealGroupInTree(created.id, true);
-    }
   };
 
   const renameGroupInteractive = async (group: ProjectGroup): Promise<void> => {
@@ -633,11 +537,11 @@ export function activate(context: vscode.ExtensionContext): void {
       },
       onChanged: refreshUI,
       onRenameAlias: renameProjectAlias,
-      onMoveToGroup: (project) => moveProjectsToGroup([project], { revealInTree: false }),
+      onMoveToGroup: (project) => moveProjectsToGroup([project]),
       onRevealInOS: revealProjectInOS,
       onOpenTerminal: openProjectTerminal,
       onCopyPath: copyProjectPath,
-      onCreateGroup: () => createGroupInteractive({ revealInTree: false }),
+      onCreateGroup: createGroupInteractive,
       onRenameGroup: renameGroupInteractive,
       onDeleteGroup: deleteGroupInteractive,
       onPruneMissing: pruneMissingProjects,
@@ -655,23 +559,9 @@ export function activate(context: vscode.ExtensionContext): void {
   };
 
   context.subscriptions.push(
-    treeView,
     statusBar,
     switcherPanel,
     { dispose: disposeActiveQuickPickSession },
-    treeView.onDidChangeVisibility((e) => {
-      treeProvider.setVisible(e.visible);
-      if (!e.visible) {
-        return;
-      }
-      store.reloadFromAdapters();
-      refreshUI();
-      const primary = getPrimaryWorkspaceRawUri();
-      if (primary && getConfig().autoFocusOnChange) {
-        const primaryId = makeProjectId(toStoredPath(primary, homeDir));
-        void revealProjectInTree(primaryId, { focus: false, preferredLocation: 'current' });
-      }
-    }),
     vscode.window.onDidChangeWindowState((e) => {
       if (e.focused) {
         store.reloadFromAdapters();
@@ -698,6 +588,7 @@ export function activate(context: vscode.ExtensionContext): void {
         refreshUI();
       }
     }),
+    vscode.commands.registerCommand('projectSwitcher.showOverlay', () => openQuickPick('currentWindow')),
     vscode.commands.registerCommand('projectSwitcher.quickSwitch', () => {
       if (getConfig().switcherStyle === 'quickPick' && toggleActiveQuickPickMode()) {
         return undefined;
@@ -734,13 +625,6 @@ export function activate(context: vscode.ExtensionContext): void {
       }
       await switchInCurrentWindow(prev, store, focusStore, getConfig());
     }),
-    vscode.commands.registerCommand('projectSwitcher.treeItemClick', async (node: TreeNode) => {
-      const project = extractProject(node);
-      if (!project) {
-        return;
-      }
-      await openWithConfiguredAction(project, store, getConfig(), homeDir, focusStore);
-    }),
     vscode.commands.registerCommand('projectSwitcher.openInCurrentWindow', async (arg?: unknown) => {
       const project = extractProject(arg) ?? (await pickProjectInteractive());
       if (!project) {
@@ -757,12 +641,9 @@ export function activate(context: vscode.ExtensionContext): void {
       const cfg = getConfig();
       await attachToWorkspace(project, store, homeDir, cfg);
       refreshUI();
-      if (cfg.autoFocusOnChange && treeView.visible) {
-        await revealProjectInTree(project.id, { focus: false, preferredLocation: 'current' });
-      }
     }),
     vscode.commands.registerCommand('projectSwitcher.detachFromWorkspace', async (arg?: unknown) => {
-      const project = extractProject(arg);
+      const project = extractProject(arg) ?? (await pickProjectInteractive());
       if (!project) {
         return;
       }
@@ -781,8 +662,8 @@ export function activate(context: vscode.ExtensionContext): void {
     ),
     vscode.commands.registerCommand('projectSwitcher.addProject', () => addProjectFolder()),
     vscode.commands.registerCommand('projectSwitcher.addProjectToGroup', async (arg?: unknown) => {
-      const group = extractGroup(arg);
-      await addProjectFolder({ groupId: group?.id });
+      const group = await pickGroup(arg);
+      if (group) await addProjectFolder({ groupId: group.id });
     }),
     vscode.commands.registerCommand('projectSwitcher.addWorkspaceFile', addWorkspaceFile),
     vscode.commands.registerCommand('projectSwitcher.saveCurrentProject', async () => {
@@ -795,9 +676,6 @@ export function activate(context: vscode.ExtensionContext): void {
       }
       const saved = await store.saveProject(primary);
       refreshUI();
-      if (getConfig().autoFocusOnChange) {
-        await revealProjectInTree(saved.id, { focus: true });
-      }
       void vscode.window.showInformationMessage(
         vscode.l10n.t('Saved current project "{0}".', saved.alias || saved.name)
       );
@@ -805,24 +683,18 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand(
       'projectSwitcher.togglePin',
       async (arg?: unknown, selected?: unknown) => {
-        const projects = extractProjects(arg, selected);
+        const projects = await pickProjects(arg, selected);
         if (projects.length === 0) {
           return;
         }
         await store.updateProjects(projects, { pinned: true });
         refreshUI();
-        if (getConfig().autoFocusOnChange) {
-          await revealProjectInTree(projects[0].id, {
-            focus: false,
-            preferredLocation: 'pinned',
-          });
-        }
       }
     ),
     vscode.commands.registerCommand(
       'projectSwitcher.unpin',
       async (arg?: unknown, selected?: unknown) => {
-        const projects = extractProjects(arg, selected);
+        const projects = await pickProjects(arg, selected);
         if (projects.length === 0) {
           return;
         }
@@ -831,7 +703,7 @@ export function activate(context: vscode.ExtensionContext): void {
       }
     ),
     vscode.commands.registerCommand('projectSwitcher.renameAlias', async (arg?: unknown) => {
-      const project = extractProject(arg);
+      const project = extractProject(arg) ?? (await pickProjectInteractive());
       if (!project) {
         return;
       }
@@ -840,13 +712,13 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand(
       'projectSwitcher.moveToGroup',
       async (arg?: unknown, selected?: unknown) => {
-        await moveProjectsToGroup(extractProjects(arg, selected));
+        await moveProjectsToGroup(await pickProjects(arg, selected));
       }
     ),
     vscode.commands.registerCommand(
       'projectSwitcher.removeProject',
       async (arg?: unknown, selected?: unknown) => {
-        const projects = extractProjects(arg, selected);
+        const projects = await pickProjects(arg, selected);
         if (projects.length === 0) {
           return;
         }
@@ -856,46 +728,36 @@ export function activate(context: vscode.ExtensionContext): void {
     ),
     vscode.commands.registerCommand('projectSwitcher.createGroup', () => createGroupInteractive()),
     vscode.commands.registerCommand('projectSwitcher.renameGroup', async (arg?: unknown) => {
-      const group = extractGroup(arg);
+      const group = await pickGroup(arg);
       if (!group) {
         return;
       }
       await renameGroupInteractive(group);
     }),
     vscode.commands.registerCommand('projectSwitcher.moveGroupUp', async (arg?: unknown) => {
-      const group = extractGroup(arg);
+      const group = await pickGroup(arg);
       if (!group) {
         return;
       }
       if (await store.moveGroupByOffset(group.id, -1)) {
         refreshUI();
-        if (getConfig().autoFocusOnChange) {
-          await revealGroupInTree(group.id, false);
-        }
       }
     }),
     vscode.commands.registerCommand('projectSwitcher.moveGroupDown', async (arg?: unknown) => {
-      const group = extractGroup(arg);
+      const group = await pickGroup(arg);
       if (!group) {
         return;
       }
       if (await store.moveGroupByOffset(group.id, 1)) {
         refreshUI();
-        if (getConfig().autoFocusOnChange) {
-          await revealGroupInTree(group.id, false);
-        }
       }
     }),
     vscode.commands.registerCommand('projectSwitcher.deleteGroup', async (arg?: unknown) => {
-      const group = extractGroup(arg);
+      const group = await pickGroup(arg);
       if (!group) {
         return;
       }
       await deleteGroupInteractive(group);
-    }),
-    vscode.commands.registerCommand('projectSwitcher.toggleViewMode', () => {
-      treeProvider.toggleViewMode();
-      updateTreeDescription();
     }),
     vscode.commands.registerCommand('projectSwitcher.refresh', () => {
       store.reloadFromAdapters();
@@ -903,21 +765,21 @@ export function activate(context: vscode.ExtensionContext): void {
     }),
     vscode.commands.registerCommand('projectSwitcher.pruneMissing', pruneMissingProjects),
     vscode.commands.registerCommand('projectSwitcher.revealInOS', async (arg?: unknown) => {
-      const project = extractProject(arg);
+      const project = extractProject(arg) ?? (await pickProjectInteractive());
       if (!project) {
         return;
       }
       await revealProjectInOS(project);
     }),
     vscode.commands.registerCommand('projectSwitcher.copyPath', async (arg?: unknown) => {
-      const project = extractProject(arg);
+      const project = extractProject(arg) ?? (await pickProjectInteractive());
       if (!project) {
         return;
       }
       await copyProjectPath(project);
     }),
     vscode.commands.registerCommand('projectSwitcher.openTerminal', async (arg?: unknown) => {
-      const project = extractProject(arg);
+      const project = extractProject(arg) ?? (await pickProjectInteractive());
       if (!project) {
         return;
       }
