@@ -55,6 +55,12 @@
         "icon": "$(arrow-swap)"
       },
       {
+        "command": "projectSwitcher.openPanel",
+        "title": "%cmd.openPanel.title%",
+        "category": "%ext.displayName%",
+        "icon": "$(layout-panel)"
+      },
+      {
         "command": "projectSwitcher.quickOpenInNewWindow",
         "title": "%cmd.quickOpenInNewWindow.title%",
         "category": "%ext.displayName%",
@@ -241,6 +247,11 @@
     ],
     "menus": {
       "view/title": [
+        {
+          "command": "projectSwitcher.quickSwitch",
+          "when": "view == workbench.explorer.fileView",
+          "group": "navigation@0"
+        },
         {
           "command": "projectSwitcher.quickSwitch",
           "when": "view == projectSwitcher.projects",
@@ -542,6 +553,19 @@
             "%cfg.treeClickAction.none%"
           ],
           "description": "%cfg.treeClickAction.desc%"
+        },
+        "projectSwitcher.switcherStyle": {
+          "type": "string",
+          "enum": [
+            "quickPick",
+            "panel"
+          ],
+          "default": "quickPick",
+          "enumDescriptions": [
+            "%cfg.switcherStyle.quickPick%",
+            "%cfg.switcherStyle.panel%"
+          ],
+          "description": "%cfg.switcherStyle.desc%"
         },
         "projectSwitcher.autoFocusOnChange": {
           "type": "boolean",

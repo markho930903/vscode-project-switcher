@@ -1,12 +1,14 @@
 import * as vscode from 'vscode';
 
 export type TreeClickAction = 'prompt' | 'switch' | 'newWindow' | 'none';
+export type SwitcherStyle = 'panel' | 'quickPick';
 
 export interface ProjectSwitcherConfig {
   scanRoots: string[];
   scanDepth: number;
   scanIgnore: string[];
   scanMarkers: string[];
+  switcherStyle: SwitcherStyle;
   treeClickAction: TreeClickAction;
   showGitBranch: boolean;
   showStatusBar: boolean;
@@ -47,6 +49,7 @@ export function getConfig(): ProjectSwitcherConfig {
       treeClickAction === 'switch' || treeClickAction === 'newWindow' || treeClickAction === 'none'
         ? treeClickAction
         : 'prompt',
+    switcherStyle: cfg.get<string>('switcherStyle', 'quickPick') === 'panel' ? 'panel' : 'quickPick',
     showGitBranch: cfg.get<boolean>('showGitBranch', true),
     showStatusBar: cfg.get<boolean>('showStatusBar', true),
     showNewWindowStatusBar: cfg.get<boolean>('showNewWindowStatusBar', true),
