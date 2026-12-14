@@ -1,4 +1,4 @@
-# Project Switcher
+# ProjDeck
 
 Fast, JetBrains IDEA-inspired project switching and workspace management with native VS Code controls and an optional two-pane Webview manager.
 
@@ -14,7 +14,7 @@ Fast, JetBrains IDEA-inspired project switching and workspace management with na
 
 ## Managing projects
 
-- Choose **Project Switcher** in the Activity Bar, or set `projectSwitcher.switcherStyle` to `panel` for the two-pane manager. QuickPick is the default.
+- Choose **ProjDeck** in the Activity Bar, or set `projectSwitcher.switcherStyle` to `panel` for the two-pane manager. QuickPick is the default.
 - Configure `projectSwitcher.scanRoots` to discover projects automatically. Removing a discovered project hides it locally across rescans. Adding or opening it again makes it visible. The extension never deletes project files.
 - Pruning removes missing local paths from the saved list and recent history. Inaccessible paths are retained. Reconnect external drives before pruning, since an unmounted drive can appear missing.
 - Export saves the project list and groups. Import validates the entire file before applying it. Merge preserves existing records. Replace overwrites saved projects and groups after confirmation. Recent history and locally hidden discoveries are excluded from exports.
@@ -40,4 +40,4 @@ code --user-data-dir "$profile/user" --extensions-dir "$profile/extensions" \
   --extensionTestsPath="$PWD/test/extensionHost.cjs" --wait --verbose
 ```
 
-Check for `Project Switcher extension host checks passed` in the log.
+Check for `ProjDeck extension host checks passed` in the log.

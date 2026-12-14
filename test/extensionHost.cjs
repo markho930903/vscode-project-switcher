@@ -20,7 +20,7 @@ exports.run = async () => {
     await new Promise((resolve) => setTimeout(resolve, 50));
   }
   const tab = panelTab();
-  assert.ok(tab, 'Project Switcher panel did not open');
+  assert.ok(tab, 'ProjDeck panel did not open');
   await vscode.window.tabGroups.close(tab);
-  console.log('Project Switcher extension host checks passed');
+  console.log('ProjDeck extension host checks passed');
 };

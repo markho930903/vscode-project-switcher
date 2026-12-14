@@ -1,9 +1,10 @@
 {
-  "name": "project-switcher",
+  "name": "projdeck",
   "displayName": "%ext.displayName%",
   "description": "%ext.description%",
+  "icon": "resources/marketplace-icon.png",
   "version": "0.1.0",
-  "publisher": "local-dev",
+  "publisher": "hjl0903",
   "license": "MIT",
   "l10n": "./l10n",
   "main": "./dist/extension.js",
