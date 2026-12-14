@@ -7,6 +7,8 @@
   "cmd.quickSwitch.title": "Quick Switch Project...",
   "cmd.openPanel.title": "Open Project Switcher Panel",
   "cmd.quickOpenInNewWindow.title": "Open Project in New Window...",
+  "cmd.quickPickOpenAlternate.title": "QuickPick: Open Highlighted Project in Opposite Window",
+  "cmd.quickPickToggleAttach.title": "QuickPick: Attach / Detach Highlighted Project",
   "cmd.openFolderInNewWindow.title": "Open Folder in New Window...",
   "cmd.openEmptyNewWindow.title": "Open Empty New Window",
   "cmd.switchPrevious.title": "Switch to Previous Project",

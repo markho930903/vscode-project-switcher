@@ -156,3 +156,107 @@ describe('ProjectStore', () => {
     );
   });
 });
+
+describe('library integrity', () => {
+  it('preserves concurrent additions, edits and recent history while checking paths', async () => {
+    const adapter = createMemoryAdapter();
+    const a = new ProjectStore(adapter, adapter, '/home');
+    const b = new ProjectStore(adapter, adapter, '/home');
+    await a.saveProjects(['/missing', '/kept']);
+    await a.recordOpened('/missing');
+    const removed = await a.pruneMissing(async (path) => {
+      if (path === '/kept') return true;
+      await b.saveProject('/new');
+      await b.setAlias('/kept', 'Changed');
+      await b.recordOpened('/new');
+      return false;
+    });
+    assert.equal(removed, 1);
+    b.reloadFromAdapters();
+    const snapshot = b.getSnapshot([]);
+    assert.deepEqual(snapshot.allFlatRecent.map((p) => p.displayName).sort(), ['Changed', 'new']);
+    assert.ok(snapshot.allFlatRecent.find((p) => p.id === '/new')?.lastOpenedAt);
+  });
+
+  it('rejects invalid and duplicate imports without changing the library', async () => {
+    const state = createMemoryAdapter();
+    const store = new ProjectStore(state, state, '/home');
+    await store.saveProject('/keep');
+    const original = store.exportJson();
+    for (const mode of ['replace', 'merge'] as const) {
+      for (const projects of [
+        [{ path: '/missing-key' }],
+        [{ storedPath: '/a' }, { storedPath: '/a/' }],
+        [{ storedPath: '/a', pinned: 'false' }],
+        [{ storedPath: '/a', kind: 'remote' }],
+        [{ storedPath: '/a', groupId: 'unknown' }],
+      ]) {
+        const data = { version: 1, groups: [{ id: 'a', name: 'New' }], projects };
+        await assert.rejects(store.importJson(JSON.stringify(data), mode));
+        assert.equal(store.exportJson(), original);
+        store.reloadFromAdapters();
+        assert.equal(store.exportJson(), original);
+      }
+    }
+  });
+
+  it('writes once per batch, including pin and group changes together', async (t) => {
+    const synced = createMemoryAdapter();
+    const store = new ProjectStore(synced, createMemoryAdapter(), '/home');
+    const group = await store.createGroup('Team');
+    const writes = t.mock.method(synced, 'update');
+    const paths = Array.from({ length: 100 }, (_, i) => '/p' + i);
+    await store.saveProjects(paths, { pinned: true });
+    assert.equal(writes.mock.callCount(), 1);
+    const { pinned } = store.getSnapshot([]);
+    await store.updateProjects(pinned, { pinned: false, groupId: group.id });
+    assert.equal(writes.mock.callCount(), 2);
+    assert.equal(store.getSnapshot([]).groups[0].projects.length, 100);
+    await store.updateProjects(pinned, { groupId: undefined });
+    assert.equal(store.getSnapshot([]).recent.length, 100);
+    await store.removeProjects(paths);
+    assert.equal(writes.mock.callCount(), 4);
+    assert.equal(store.getSnapshot([]).allFlatRecent.length, 0);
+  });
+
+  it('keeps removed discoveries hidden locally across scans until explicitly saved', async () => {
+    const synced = createMemoryAdapter();
+    const local = createMemoryAdapter();
+    const store = new ProjectStore(synced, local, '/home');
+    const entries = [{ id: '/app', kind: 'folder' as const, storedPath: '/app', name: 'app' }];
+    store.setDiscovered(entries);
+    await store.removeProject('/app');
+    const next = new ProjectStore(synced, local, '/home');
+    next.setDiscovered(entries);
+    assert.equal(next.getSnapshot([]).allFlatRecent.length, 0);
+    assert.ok(!next.exportJson().includes('/app'));
+    await next.saveProject('/app');
+    assert.equal(next.getSnapshot([]).recent.length, 1);
+  });
+});
+
+it('keeps entries edited or reopened while a missing-path check is pending', async () => {
+  const adapter = createMemoryAdapter();
+  const a = new ProjectStore(adapter, adapter, '/home');
+  const b = new ProjectStore(adapter, adapter, '/home');
+  await a.saveProjects(['/edited', '/opened']);
+  const removed = await a.pruneMissing(async (path) => {
+    if (path === '/edited') await b.setAlias(path, 'New alias');
+    else await b.recordOpened(path);
+    return false;
+  });
+  assert.equal(removed, 0);
+  assert.equal(a.getSnapshot([]).recent.length, 2);
+});
+
+it('falls back to real open order even when an older project is pinned', async () => {
+  const adapter = createMemoryAdapter();
+  const store = new ProjectStore(adapter, adapter, '/home');
+  await store.saveProject('/old', { pinned: true });
+  for (const id of ['/old', '/new', '/deleted', '/current']) await store.recordOpened(id);
+  await store.removeProject('/deleted');
+  const active = [{ rawPathOrUri: '/current', isPrimary: true }];
+  const snapshot = store.getSnapshot(active);
+  assert.deepEqual(store.getPrimaryProject(active), snapshot.current[0]);
+  assert.equal(store.getPreviousProject('/current', snapshot)?.id, '/new');
+});

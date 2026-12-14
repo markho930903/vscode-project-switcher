@@ -45,6 +45,7 @@ export interface RecentStoreData {
   version: 1;
   items: RecentRecord[];
   previousId?: string;
+  hiddenDiscoveredIds?: string[];
 }
 
 export interface ResolvedProject {

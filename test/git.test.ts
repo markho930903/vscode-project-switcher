@@ -75,3 +75,22 @@ describe('git', () => {
     assert.equal(await cache.getBranch(repo), 'release');
   });
 });
+
+it('limits Git reads, coalesces duplicate requests and discards invalidated work', async (t) => {
+  let reads = 0;
+  const stat = fs.stat;
+  t.mock.method(fs, 'stat', (...args: Parameters<typeof stat>) => {
+    reads++;
+    return stat(...args);
+  });
+  const cache = new GitBranchCache();
+  const requests = Array.from({ length: 40 }, (_, i) => cache.getBranch('repo-' + i));
+  requests.push(cache.getBranch('repo-0'));
+  assert.equal(reads, 8);
+  cache.invalidate();
+  await Promise.all(requests);
+  assert.equal(reads, 8);
+  assert.equal(cache.hasFresh('repo-0'), false);
+  await cache.getBranch('repo-0');
+  assert.equal(cache.hasFresh('repo-0'), true);
+});

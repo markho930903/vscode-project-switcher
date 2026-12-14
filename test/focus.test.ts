@@ -31,6 +31,8 @@ describe('FocusIntentStore', () => {
       1_000
     );
 
+    assert.equal(await store.consumeIfMatches([], 1_500), undefined);
+
     // Another window with a different project does not consume the intent
     const otherWindow = await store.consumeIfMatches(['~/Projects/app-b'], 2_000);
     assert.equal(otherWindow, undefined);

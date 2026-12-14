@@ -73,6 +73,9 @@ export class GitBranchCache {
   private readonly cache = new Map<string, CacheEntry>();
   private readonly inflight = new Map<string, Promise<string | undefined>>();
 
+  private active = 0;
+  private readonly waiting = new Set<() => void>();
+
   constructor(private readonly ttlMs = 15_000) {}
 
   peekBranch(dirPath: string): string | undefined {
@@ -100,26 +103,51 @@ export class GitBranchCache {
       return pending;
     }
 
-    const promise = readGitBranch(dirPath)
-      .then((branch) => {
-        this.cache.set(dirPath, { branch, expiresAt: Date.now() + this.ttlMs });
-        this.inflight.delete(dirPath);
-        return branch;
-      })
-      .catch(() => {
-        this.inflight.delete(dirPath);
-        return undefined;
-      });
-
+    const promise: Promise<string | undefined> = this.readWhenReady(
+      dirPath,
+      () => this.inflight.get(dirPath) === promise
+    ).then((branch) => {
+      // Invalidation may have replaced this read while it was queued or running.
+      if (this.inflight.get(dirPath) !== promise) return undefined;
+      this.inflight.delete(dirPath);
+      this.cache.set(dirPath, { branch, expiresAt: Date.now() + this.ttlMs });
+      return branch;
+    });
     this.inflight.set(dirPath, promise);
     return promise;
   }
 
+  private async readWhenReady(
+    dirPath: string,
+    isCurrent: () => boolean
+  ): Promise<string | undefined> {
+    const queued = this.active >= 8;
+    if (!queued) {
+      this.active++;
+    } else {
+      await new Promise<void>((resume) => this.waiting.add(resume));
+    }
+    try {
+      if (queued && !isCurrent()) return undefined;
+      return await readGitBranch(dirPath);
+    } finally {
+      const resume = this.waiting.values().next().value;
+      if (resume) {
+        this.waiting.delete(resume);
+        resume();
+      } else {
+        this.active--;
+      }
+    }
+  }
+
   invalidate(dirPath?: string): void {
     if (dirPath) {
+      this.inflight.delete(dirPath);
       this.cache.delete(dirPath);
       return;
     }
+    this.inflight.clear();
     this.cache.clear();
   }
 }

@@ -1,5 +1,6 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { parse, type ParseError } from 'jsonc-parser';
 import * as vscode from 'vscode';
 import type { FocusIntentStore } from '../core/focus.js';
 import { isRemotePath, makeProjectId, toStoredPath } from '../core/paths.js';
@@ -72,7 +73,12 @@ async function ensureLocalExists(project: ResolvedProject, store: ProjectStore):
   try {
     await fs.access(project.resolvedPath);
     return true;
-  } catch {
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code !== 'ENOENT' && code !== 'ENOTDIR') {
+      void vscode.window.showErrorMessage(error instanceof Error ? error.message : String(error));
+      return false;
+    }
     const removeLabel = vscode.l10n.t('Remove from List');
     const cancelLabel = vscode.l10n.t('Cancel');
     const choice = await vscode.window.showWarningMessage(
@@ -155,12 +161,11 @@ async function resolveFoldersFromWorkspaceFile(
 ): Promise<Array<{ uri: vscode.Uri; name?: string }>> {
   try {
     const raw = await fs.readFile(workspaceFilePath, 'utf8');
-    // Strip simple line/block comments commonly present in .code-workspace JSONC
-    const stripped = raw
-      .replace(/^\s*\/\/.*$/gm, '')
-      .replace(/\/\*[\s\S]*?\*\//g, '');
-    const parsed = JSON.parse(stripped) as WorkspaceFileJson;
-    if (!Array.isArray(parsed.folders)) {
+    const errors: ParseError[] = [];
+    const parsed = parse(raw.replace(/^\uFEFF/, ''), errors, {
+      allowTrailingComma: true,
+    }) as WorkspaceFileJson;
+    if (errors.length || !Array.isArray(parsed?.folders)) {
       return [];
     }
 
@@ -214,7 +219,9 @@ export async function attachToWorkspace(
 
   const nonDuplicate = foldersToAdd.filter((f) => {
     const id = makeProjectId(toStoredPath(f.uri.toString(), homeDir));
-    return !existingIds.has(id);
+    if (existingIds.has(id)) return false;
+    existingIds.add(id);
+    return true;
   });
 
   if (nonDuplicate.length === 0) {

@@ -62,13 +62,15 @@ export class ProjectTreeDataProvider
   private projectNodesById = new Map<string, Extract<TreeNode, { kind: 'project' }>[]>();
   private groupNodesById = new Map<string, Extract<TreeNode, { kind: 'group' }>>();
   private prefetchGeneration = 0;
+  private visible = false;
 
   constructor(
     private readonly store: ProjectStore,
     private readonly gitCache: GitBranchCache,
     private getConfig: () => ProjectSwitcherConfig,
     initialMode: TreeViewMode = 'grouped',
-    private readonly onModeChange?: (mode: TreeViewMode) => void
+    private readonly onModeChange?: (mode: TreeViewMode) => void,
+    private readonly onChanged: () => void = () => this.refresh()
   ) {
     this.viewMode = initialMode;
   }
@@ -84,14 +86,25 @@ export class ProjectTreeDataProvider
     return this.viewMode;
   }
 
+  setVisible(visible: boolean): void {
+    this.visible = visible;
+    if (!visible) {
+      this.prefetchGeneration++;
+    }
+  }
+
   refresh(): void {
-    this.rebuildModel(true);
+    this.modelBuilt = false;
+    if (!this.visible) {
+      return;
+    }
+    this.ensureModel();
     this._onDidChangeTreeData.fire();
   }
 
   ensureModel(): void {
     if (!this.modelBuilt) {
-      this.rebuildModel(true);
+      this.rebuildModel();
     }
   }
 
@@ -124,7 +137,7 @@ export class ProjectTreeDataProvider
     return this.groupNodesById.get(groupId);
   }
 
-  private rebuildModel(schedulePrefetch: boolean): void {
+  private rebuildModel(): void {
     this.modelBuilt = true;
     const snapshot = this.store.getSnapshot(getActiveWorkspaceEntries());
 
@@ -214,13 +227,13 @@ export class ProjectTreeDataProvider
     this.projectNodesById = projectNodesById;
     this.groupNodesById = groupNodesById;
 
-    if (schedulePrefetch && this.getConfig().showGitBranch) {
-      void this.prefetchMissingBranches(snapshot);
+    const generation = ++this.prefetchGeneration;
+    if (this.visible && this.getConfig().showGitBranch) {
+      void this.prefetchMissingBranches(snapshot, generation);
     }
   }
 
-  private async prefetchMissingBranches(snapshot: ProjectSnapshot): Promise<void> {
-    const gen = ++this.prefetchGeneration;
+  private async prefetchMissingBranches(snapshot: ProjectSnapshot, gen: number): Promise<void> {
     const uncachedPaths = new Set<string>();
 
     const collect = (projects: readonly ResolvedProject[]) => {
@@ -246,7 +259,6 @@ export class ProjectTreeDataProvider
     }
 
     if (branches.some((b) => Boolean(b))) {
-      this.rebuildModel(false);
       this._onDidChangeTreeData.fire();
     }
   }
@@ -425,8 +437,9 @@ export class ProjectTreeDataProvider
     if (groupItem && target?.kind === 'group') {
       const draggedGroup = groupItem.value as ProjectGroup | undefined;
       if (draggedGroup && draggedGroup.id !== target.group.id) {
-        await this.store.reorderGroup(draggedGroup.id, target.group.id);
-        this.refresh();
+        if (await this.store.reorderGroup(draggedGroup.id, target.group.id)) {
+          this.onChanged();
+        }
       }
       return;
     }
@@ -456,19 +469,15 @@ export class ProjectTreeDataProvider
       (target.kind === 'section' && target.section === 'recent') ||
       (target.kind === 'project' && target.location === 'recent');
 
-    for (const project of dragged) {
-      if (targetGroupId) {
-        await this.store.setPinned(project.id, false, project);
-        await this.store.moveToGroup(project.id, targetGroupId, project);
-      } else if (dropToPinned) {
-        await this.store.setPinned(project.id, true, project);
-      } else if (dropToRecent) {
-        await this.store.setPinned(project.id, false, project);
-        await this.store.moveToGroup(project.id, undefined, project);
-      }
+    if (dropToPinned) {
+      await this.store.updateProjects(dragged, { pinned: true });
+    } else if (targetGroupId || dropToRecent) {
+      await this.store.updateProjects(dragged, { pinned: false, groupId: targetGroupId });
+    } else {
+      return;
     }
 
-    this.refresh();
+    this.onChanged();
   }
 }
 

@@ -47,3 +47,18 @@ describe('scanner', () => {
     assert.deepEqual(names, ['folder:alpha', 'folder:beta', 'workspace:suite']);
   });
 });
+
+it('bounds directory reads and stops scheduling work after cancellation', async (t) => {
+  const controller = new AbortController();
+  const readdir = t.mock.method(fs, 'readdir', async () => []);
+  const pending = scanProjectRoots(Array.from({ length: 40 }, (_, i) => '/repo/' + i), {
+    homeDir: '/home',
+    maxDepth: 3,
+    ignore: [],
+    markers: ['.git'],
+    signal: controller.signal,
+  });
+  controller.abort();
+  assert.deepEqual(await pending, []);
+  assert.equal(readdir.mock.callCount(), 8);
+});

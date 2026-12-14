@@ -11,6 +11,7 @@ function escapeMarkdown(value: string): string {
 export class ProjectStatusBar implements vscode.Disposable {
   private readonly item: vscode.StatusBarItem;
   private readonly newWindowItem: vscode.StatusBarItem;
+  private generation = 0;
 
   constructor(
     private readonly store: ProjectStore,
@@ -31,7 +32,14 @@ export class ProjectStatusBar implements vscode.Disposable {
     newWindowShortcut: string
   ): vscode.MarkdownString {
     const md = new vscode.MarkdownString(undefined, true);
-    md.isTrusted = true;
+    md.isTrusted = {
+      enabledCommands: [
+        'projectSwitcher.quickSwitch',
+        'projectSwitcher.quickOpenInNewWindow',
+        'projectSwitcher.switchPrevious',
+        'projectSwitcher.addProject',
+      ],
+    };
     md.supportThemeIcons = true;
 
     for (const line of headerLines) {
@@ -49,6 +57,7 @@ export class ProjectStatusBar implements vscode.Disposable {
   }
 
   async update(): Promise<void> {
+    const generation = ++this.generation;
     const cfg = this.getConfig();
     if (!cfg.showStatusBar) {
       this.item.hide();
@@ -58,7 +67,7 @@ export class ProjectStatusBar implements vscode.Disposable {
 
     const quickShortcut = process.platform === 'darwin' ? 'Cmd+Alt+P' : 'Ctrl+Alt+P';
     const newWindowShortcut =
-      process.platform === 'darwin' ? 'Cmd+Shift+Alt+P' : 'Ctrl+Shift+Alt+P';
+      process.platform === 'darwin' ? 'Cmd+Alt+N' : 'Ctrl+Alt+N';
 
     this.newWindowItem.tooltip = vscode.l10n.t(
       'Open Project in New Window ({0})',
@@ -70,8 +79,7 @@ export class ProjectStatusBar implements vscode.Disposable {
       this.newWindowItem.hide();
     }
 
-    const snapshot = this.store.getSnapshot(getActiveWorkspaceEntries());
-    const primary = snapshot.current[0];
+    const primary = this.store.getPrimaryProject(getActiveWorkspaceEntries());
 
     if (!primary) {
       this.item.text = `$(folder) ${vscode.l10n.t('Switch Project')}`;
@@ -92,6 +100,9 @@ export class ProjectStatusBar implements vscode.Disposable {
     let branch: string | undefined;
     if (cfg.showGitBranch && primary.kind === 'folder') {
       branch = await this.gitCache.getBranch(primary.resolvedPath);
+      if (generation !== this.generation) {
+        return;
+      }
     }
 
     const headerLines = [
@@ -104,6 +115,7 @@ export class ProjectStatusBar implements vscode.Disposable {
   }
 
   dispose(): void {
+    this.generation++;
     this.item.dispose();
     this.newWindowItem.dispose();
   }

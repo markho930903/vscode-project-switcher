@@ -8,7 +8,14 @@ import { scanProjectRoots } from './core/scanner.js';
 import { ProjectStore, SYNCED_STORE_KEY } from './core/store.js';
 import type { ProjectGroup, ResolvedProject } from './core/types.js';
 import { getConfig } from './vscode/config.js';
-import { showProjectQuickPick } from './vscode/quickPick.js';
+import {
+  disposeActiveQuickPickSession,
+  setActiveQuickPickMode,
+  showProjectQuickPick,
+  toggleActiveQuickPickMode,
+  triggerQuickPickAlternateOpen,
+  triggerQuickPickToggleAttach,
+} from './vscode/quickPick.js';
 import { ProjectStatusBar } from './vscode/statusBar.js';
 import { ProjectSwitcherPanel } from './vscode/switcherPanel.js';
 import {
@@ -94,7 +101,8 @@ export function activate(context: vscode.ExtensionContext): void {
     initialMode,
     (mode) => {
       void context.globalState.update(VIEW_MODE_KEY, mode);
-    }
+    },
+    () => refreshUI()
   );
 
   const statusBar = new ProjectStatusBar(store, gitCache, getConfig);
@@ -105,6 +113,8 @@ export function activate(context: vscode.ExtensionContext): void {
     showCollapseAll: true,
     canSelectMany: true,
   });
+
+  treeProvider.setVisible(treeView.visible);
 
   const updateTreeDescription = () => {
     treeView.description =
@@ -183,7 +193,12 @@ export function activate(context: vscode.ExtensionContext): void {
       });
   };
 
+  let activeScan: AbortController | undefined;
+  context.subscriptions.push({ dispose: () => activeScan?.abort() });
   const runScan = async (invalidateGit = false) => {
+    activeScan?.abort();
+    const scan = new AbortController();
+    activeScan = scan;
     if (invalidateGit) {
       gitCache.invalidate();
     }
@@ -198,7 +213,9 @@ export function activate(context: vscode.ExtensionContext): void {
       maxDepth: cfg.scanDepth,
       ignore: cfg.scanIgnore,
       markers: cfg.scanMarkers,
+      signal: scan.signal,
     });
+    if (scan.signal.aborted) return;
     store.setDiscovered(discovered);
     refreshUI();
   };
@@ -263,15 +280,11 @@ export function activate(context: vscode.ExtensionContext): void {
       return undefined;
     }
 
-    let lastSavedId: string | undefined;
-    for (const uri of uris) {
-      const record = await store.saveProject(
-        uri.toString(),
-        opts?.groupId ? { groupId: opts.groupId } : undefined
-      );
-      lastSavedId = record.id;
-    }
-
+    const saved = await store.saveProjects(
+      uris.map((uri) => uri.toString()),
+      opts?.groupId ? { groupId: opts.groupId } : undefined
+    );
+    const lastSavedId = saved.at(-1)?.id;
     refreshUI();
 
     const cfg = getConfig();
@@ -310,12 +323,7 @@ export function activate(context: vscode.ExtensionContext): void {
       return;
     }
 
-    let lastSavedId: string | undefined;
-    for (const uri of uris) {
-      const record = await store.saveProject(uri.toString());
-      lastSavedId = record.id;
-    }
-
+    const lastSavedId = (await store.saveProject(uris[0].toString())).id;
     refreshUI();
 
     const cfg = getConfig();
@@ -429,9 +437,7 @@ export function activate(context: vscode.ExtensionContext): void {
       targetGroupId = created.id;
     }
 
-    for (const project of projects) {
-      await store.moveToGroup(project.id, targetGroupId, project);
-    }
+    await store.updateProjects(projects, { groupId: targetGroupId });
     refreshUI();
     if (opts?.revealInTree !== false && getConfig().autoFocusOnChange) {
       await revealProjectInTree(projects[0].id, {
@@ -489,16 +495,24 @@ export function activate(context: vscode.ExtensionContext): void {
   };
 
   const pruneMissingProjects = async (): Promise<void> => {
+    let skipped = 0;
     const removed = await store.pruneMissing(async (resolvedPath) => {
       try {
         await fs.access(resolvedPath);
         return true;
-      } catch {
-        return false;
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (code === 'ENOENT' || code === 'ENOTDIR') return false;
+        skipped++;
+        return true;
       }
     });
     refreshUI();
-    if (removed === 0) {
+    if (skipped) {
+      void vscode.window.showWarningMessage(
+        vscode.l10n.t('Removed {0} missing project(s). Kept {1} inaccessible path(s).', removed, skipped)
+      );
+    } else if (removed === 0) {
       void vscode.window.showInformationMessage(vscode.l10n.t('All project paths are valid.'));
     } else {
       void vscode.window.showInformationMessage(
@@ -574,6 +588,14 @@ export function activate(context: vscode.ExtensionContext): void {
       return;
     }
 
+    if (modePick === replaceLabel) {
+      const confirm = await vscode.window.showWarningMessage(
+        vscode.l10n.t('Replace all saved projects and groups with the imported data?'),
+        { modal: true },
+        replaceLabel
+      );
+      if (confirm !== replaceLabel) return;
+    }
     try {
       const bytes = await vscode.workspace.fs.readFile(uris[0]);
       const summary = await store.importJson(
@@ -636,7 +658,9 @@ export function activate(context: vscode.ExtensionContext): void {
     treeView,
     statusBar,
     switcherPanel,
+    { dispose: disposeActiveQuickPickSession },
     treeView.onDidChangeVisibility((e) => {
+      treeProvider.setVisible(e.visible);
       if (!e.visible) {
         return;
       }
@@ -651,7 +675,6 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.window.onDidChangeWindowState((e) => {
       if (e.focused) {
         store.reloadFromAdapters();
-        gitCache.invalidate();
         refreshUI();
       }
     }),
@@ -675,14 +698,28 @@ export function activate(context: vscode.ExtensionContext): void {
         refreshUI();
       }
     }),
-    vscode.commands.registerCommand('projectSwitcher.quickSwitch', () =>
-      openSwitcher('currentWindow')
-    ),
+    vscode.commands.registerCommand('projectSwitcher.quickSwitch', () => {
+      if (getConfig().switcherStyle === 'quickPick' && toggleActiveQuickPickMode()) {
+        return undefined;
+      }
+      return openSwitcher('currentWindow');
+    }),
     vscode.commands.registerCommand('projectSwitcher.openPanel', () =>
       switcherPanel.show('currentWindow')
     ),
-    vscode.commands.registerCommand('projectSwitcher.quickOpenInNewWindow', () =>
-      openSwitcher('newWindow')
+    vscode.commands.registerCommand('projectSwitcher.quickOpenInNewWindow', () => {
+      if (getConfig().switcherStyle === 'quickPick' && setActiveQuickPickMode('newWindow')) {
+        return undefined;
+      }
+      return openSwitcher('newWindow');
+    }),
+    vscode.commands.registerCommand(
+      'projectSwitcher.quickPickOpenAlternate',
+      triggerQuickPickAlternateOpen
+    ),
+    vscode.commands.registerCommand(
+      'projectSwitcher.quickPickToggleAttach',
+      triggerQuickPickToggleAttach
     ),
     vscode.commands.registerCommand('projectSwitcher.openFolderInNewWindow', openFolderInNewWindow),
     vscode.commands.registerCommand('projectSwitcher.openEmptyNewWindow', openEmptyNewWindow),
@@ -772,9 +809,7 @@ export function activate(context: vscode.ExtensionContext): void {
         if (projects.length === 0) {
           return;
         }
-        for (const project of projects) {
-          await store.setPinned(project.id, true, project);
-        }
+        await store.updateProjects(projects, { pinned: true });
         refreshUI();
         if (getConfig().autoFocusOnChange) {
           await revealProjectInTree(projects[0].id, {
@@ -791,9 +826,7 @@ export function activate(context: vscode.ExtensionContext): void {
         if (projects.length === 0) {
           return;
         }
-        for (const project of projects) {
-          await store.setPinned(project.id, false, project);
-        }
+        await store.updateProjects(projects, { pinned: false });
         refreshUI();
       }
     ),
@@ -817,9 +850,7 @@ export function activate(context: vscode.ExtensionContext): void {
         if (projects.length === 0) {
           return;
         }
-        for (const project of projects) {
-          await store.removeProject(project.id);
-        }
+        await store.removeProjects(projects.map((p) => p.id));
         refreshUI();
       }
     ),

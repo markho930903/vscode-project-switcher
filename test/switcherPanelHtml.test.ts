@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
+import { runInNewContext } from 'node:vm';
+import { buildSync } from 'esbuild';
 import { buildSwitcherPanelHtml, escapeJsonForScript, type PanelI18n } from '../src/vscode/switcherPanelHtml.js';
 
 const MOCK_I18N: PanelI18n = {
@@ -77,6 +79,7 @@ describe('switcherPanelHtml', () => {
   it('builds IDEA-style webview HTML with strict nonce CSP and expected structural landmarks', () => {
     const html = buildSwitcherPanelHtml({
       nonce: 'test-nonce-123',
+      scriptUri: 'https://example.invalid/switcherPanelClient.js',
       i18n: MOCK_I18N,
       platform: 'darwin',
     });
@@ -87,7 +90,7 @@ describe('switcherPanelHtml', () => {
       )
     );
     assert.ok(html.includes('<style nonce="test-nonce-123">'));
-    assert.ok(html.includes('<script nonce="test-nonce-123">'));
+    assert.ok(html.includes('<script nonce="test-nonce-123" src="https://example.invalid/switcherPanelClient.js">'));
     assert.ok(html.includes('id="scope-nav"'));
     assert.ok(html.includes('id="groups-nav"'));
     assert.ok(html.includes('id="search-input"'));
@@ -95,5 +98,70 @@ describe('switcherPanelHtml', () => {
     assert.ok(html.includes('id="project-list"'));
     assert.ok(html.includes('id="context-menu" popover="auto"'));
     assert.ok(html.includes('<footer class="idea-footer">'));
+  });
+
+  it('runs the bundled client with repeated rows, multi-token queries and IME input', () => {
+    class ElementStub extends EventTarget {
+      textContent = '';
+      value = '';
+      dataset = {};
+      style = {};
+      classList = { add() {}, remove() {}, contains: () => false };
+      append() {}
+      appendChild() {}
+      replaceChildren() {}
+      querySelectorAll() { return []; }
+      setAttribute() {}
+      focus() {}
+      scrollIntoView() {}
+    }
+    const html = buildSwitcherPanelHtml({
+      nonce: 'test', i18n: MOCK_I18N, platform: 'darwin', scriptUri: 'client.js',
+    });
+    const config = new ElementStub();
+    config.textContent = html.match(/id="panel-config"[^>]*>(.*?)<\/script>/)![1];
+    const search = new ElementStub();
+    const document = Object.assign(new ElementStub(), {
+      createElement: () => new ElementStub(),
+      createElementNS: () => new ElementStub(),
+      createTextNode: () => new ElementStub(),
+      getElementById: (id: string) =>
+        id === 'panel-config' ? config : id === 'search-input' ? search : new ElementStub(),
+    });
+    const window = new EventTarget();
+    const messages: { type: string; projectId?: string }[] = [];
+    const bundle = buildSync({
+      entryPoints: ['src/vscode/switcherPanelClient.ts'], platform: 'browser',
+      bundle: true, write: false, minify: true,
+    });
+    runInNewContext(bundle.outputFiles[0].text, {
+      window, document, HTMLElement: ElementStub,
+      acquireVsCodeApi: () => ({ getState() {}, postMessage: messages.push.bind(messages) }),
+    });
+    assert.equal(messages.pop()?.type, 'ready');
+    const projects = ['foo', 'bar'].map((id) => ({
+      id, displayName: id, shortPath: '/' + id, avatar: {}, groupName: id === 'foo' ? 'backend' : '',
+    }));
+    const state = {
+      projects, defaultFocusProjectId: 'bar', groups: [], counts: {}, showGitBranch: false,
+      sections: [{ id: 'current', projectIds: ['foo'] }, { id: 'recent', projectIds: ['foo', 'bar'] }],
+    };
+    const send = (data: object) => window.dispatchEvent(Object.assign(new Event('message'), { data }));
+    const key = (key: string, isComposing = false) =>
+      document.dispatchEvent(Object.assign(new Event('keydown'), { key, isComposing }));
+    send({ type: 'state', state });
+    key('ArrowUp');
+    key('ArrowDown');
+    key('Enter');
+    assert.equal(messages.pop()?.projectId, 'bar');
+    for (const query of ['s', 'stale', 'foo backend']) {
+      send({ type: 'branchesUpdated', branches: { bar: 'stale' } });
+      search.value = query;
+      search.dispatchEvent(new Event('input'));
+      key('Enter', true);
+      assert.equal(messages.length, 0);
+      key('Enter');
+      assert.equal(messages.pop()?.projectId, query === 'foo backend' ? 'foo' : undefined);
+    }
   });
 });

@@ -75,6 +75,7 @@ export class ProjectSwitcherPanel implements vscode.Disposable {
       return;
     }
 
+    const webviewRoot = vscode.Uri.joinPath(this.extensionUri, 'dist', 'webview');
     const panel = vscode.window.createWebviewPanel(
       'projectSwitcher.panel',
       title,
@@ -82,7 +83,7 @@ export class ProjectSwitcherPanel implements vscode.Disposable {
       {
         enableScripts: true,
         retainContextWhenHidden: false,
-        localResourceRoots: [],
+        localResourceRoots: [webviewRoot],
       }
     );
 
@@ -90,6 +91,7 @@ export class ProjectSwitcherPanel implements vscode.Disposable {
     const nonce = crypto.randomBytes(16).toString('base64');
     panel.webview.html = buildSwitcherPanelHtml({
       nonce,
+      scriptUri: panel.webview.asWebviewUri(vscode.Uri.joinPath(webviewRoot, 'switcherPanelClient.js')).toString(),
       i18n: this.buildPanelI18n(),
       platform: process.platform,
     });
@@ -113,7 +115,7 @@ export class ProjectSwitcherPanel implements vscode.Disposable {
   }
 
   refreshIfOpen(): void {
-    if (!this.panel || !this.webviewReady) {
+    if (!this.panel?.visible || !this.webviewReady) {
       return;
     }
     void this.postState();
@@ -134,11 +136,12 @@ export class ProjectSwitcherPanel implements vscode.Disposable {
       return;
     }
 
+    const generation = ++this.branchGeneration;
     this.store.reloadFromAdapters();
     const cfg = this.getConfig();
     const snapshot = this.store.getSnapshot(getActiveWorkspaceEntries());
     const groups = this.store.getGroups();
-    const previousProject = this.store.getPreviousProject(getPrimaryWorkspaceRawUri());
+    const previousProject = this.store.getPreviousProject(getPrimaryWorkspaceRawUri(), snapshot);
 
     this.projectIndex.clear();
     const cachedBranches = new Map<string, string>();
@@ -146,9 +149,8 @@ export class ProjectSwitcherPanel implements vscode.Disposable {
 
     const allResolved = [...snapshot.current, ...snapshot.allFlatRecent];
     for (const project of allResolved) {
-      if (!this.projectIndex.has(project.id)) {
-        this.projectIndex.set(project.id, project);
-      }
+      if (this.projectIndex.has(project.id)) continue;
+      this.projectIndex.set(project.id, project);
       if (cfg.showGitBranch && project.kind === 'folder') {
         const cached = this.gitCache.peekBranch(project.resolvedPath);
         if (cached) {
@@ -181,15 +183,14 @@ export class ProjectSwitcherPanel implements vscode.Disposable {
     const preferredFocusId = opts?.preferredFocusId ?? this.preferredFocusId;
     this.preferredFocusId = undefined;
 
-    await panel.webview.postMessage({
+    const delivered = await panel.webview.postMessage({
       type: 'state',
       state,
       focusSearch: Boolean(opts?.focusSearch),
       preferredFocusId,
     });
 
-    if (cfg.showGitBranch && uncachedFolders.size > 0) {
-      const generation = ++this.branchGeneration;
+    if (delivered && generation === this.branchGeneration && uncachedFolders.size > 0) {
       const entries = Array.from(uncachedFolders.entries());
       const resolvedEntries = await Promise.all(
         entries.map(async ([id, dirPath]) => [id, await this.gitCache.getBranch(dirPath)] as const)

@@ -532,10 +532,16 @@ export function buildPanelState(
     });
   }
 
+  const groupCounts = new Map<string, number>();
+  for (const project of projects) {
+    if (project.groupId) {
+      groupCounts.set(project.groupId, (groupCounts.get(project.groupId) ?? 0) + 1);
+    }
+  }
   const groupSummaries: PanelGroupSummary[] = groups.map((group) => ({
     id: group.id,
     name: group.name,
-    count: projects.filter((p) => p.groupId === group.id).length,
+    count: groupCounts.get(group.id) ?? 0,
   }));
 
   const counts: PanelCounts = {

@@ -90,6 +90,7 @@ export class ProjectStore {
       version: 1,
       items: raw.items.map((item) => ({ ...item })),
       previousId: raw.previousId,
+      hiddenDiscoveredIds: raw.hiddenDiscoveredIds,
     };
   }
 
@@ -155,41 +156,58 @@ export class ProjectStore {
     opts?: { alias?: string; groupId?: string; pinned?: boolean },
     now = Date.now()
   ): Promise<ProjectRecord> {
+    return (await this.saveProjects([rawPathOrUri], opts, now))[0];
+  }
+
+  async saveProjects(
+    paths: readonly string[],
+    opts?: { alias?: string; groupId?: string; pinned?: boolean },
+    now = Date.now()
+  ): Promise<ProjectRecord[]> {
     this.synced = this.loadSynced();
-    const storedPath = toStoredPath(rawPathOrUri, this.homeDir);
-    const id = makeProjectId(storedPath);
-    const existing = this.synced.projects.find((p) => p.id === id);
+    const byId = new Map(this.synced.projects.map((p) => [p.id, p]));
+    const records = paths.map((raw) => {
+      const storedPath = toStoredPath(raw, this.homeDir);
+      if (!storedPath) throw new Error('Empty project path');
+      const id = makeProjectId(storedPath);
+      let record = byId.get(id);
+      if (!record) {
+        record = {
+          id, storedPath, name: inferProjectName(storedPath), kind: inferProjectKind(storedPath),
+          saved: true, pinned: false, addedAt: now,
+        };
+        this.synced.projects.push(record);
+        byId.set(id, record);
+      }
+      record.storedPath = storedPath;
+      record.saved = true;
+      if (opts?.alias !== undefined) record.alias = opts.alias.trim() || undefined;
+      if (opts?.groupId !== undefined) record.groupId = opts.groupId || undefined;
+      if (opts?.pinned !== undefined) record.pinned = opts.pinned;
+      return record;
+    });
+    if (records.length) await this.saveSynced();
+    return records;
+  }
 
-    if (existing) {
-      existing.storedPath = storedPath;
-      existing.saved = true;
-      if (opts?.alias !== undefined) {
-        existing.alias = opts.alias.trim() || undefined;
+  async updateProjects(
+    projects: readonly ResolvedProject[],
+    changes: { pinned?: boolean; groupId?: string }
+  ): Promise<void> {
+    if (!projects.length) return;
+    this.synced = this.loadSynced();
+    const byId = new Map(this.synced.projects.map((p) => [p.id, p]));
+    for (const { id, storedPath, name, kind } of projects) {
+      let record = byId.get(id);
+      if (!record) {
+        record = { id, storedPath, name, kind, saved: true, addedAt: Date.now() };
+        this.synced.projects.push(record);
+        byId.set(id, record);
       }
-      if (opts?.groupId !== undefined) {
-        existing.groupId = opts.groupId || undefined;
-      }
-      if (opts?.pinned !== undefined) {
-        existing.pinned = opts.pinned;
-      }
-      await this.saveSynced();
-      return existing;
+      if (changes.pinned !== undefined) record.pinned = changes.pinned;
+      if ('groupId' in changes) record.groupId = changes.groupId || undefined;
     }
-
-    const created: ProjectRecord = {
-      id,
-      storedPath,
-      name: inferProjectName(storedPath),
-      alias: opts?.alias?.trim() || undefined,
-      kind: inferProjectKind(storedPath),
-      pinned: Boolean(opts?.pinned),
-      groupId: opts?.groupId || undefined,
-      saved: true,
-      addedAt: now,
-    };
-    this.synced.projects.push(created);
     await this.saveSynced();
-    return created;
   }
 
   private ensureSavedRecord(id: string, fallback?: FallbackMeta): ProjectRecord | undefined {
@@ -267,22 +285,39 @@ export class ProjectStore {
   }
 
   async removeProject(id: string): Promise<void> {
-    this.synced = this.loadSynced();
-    this.recent = this.loadRecent();
-    const prevSyncedLen = this.synced.projects.length;
-    this.synced.projects = this.synced.projects.filter((p) => p.id !== id);
-    if (this.synced.projects.length !== prevSyncedLen) {
-      await this.saveSynced();
-    }
+    await this.removeProjects([id]);
+  }
 
-    const prevRecentLen = this.recent.items.length;
-    this.recent.items = this.recent.items.filter((r) => r.id !== id);
-    if (this.recent.previousId === id) {
+  async removeProjects(ids: readonly string[]): Promise<void> {
+    this.reloadFromAdapters();
+    await this.removeRecords(new Set(ids), true);
+  }
+
+  private async removeRecords(ids: Set<string>, hideDiscovered: boolean): Promise<void> {
+    // Issue both updates before yielding to another command.
+    const saved = this.synced.projects;
+    const recent = this.recent.items;
+    this.synced.projects = saved.filter((p) => !ids.has(p.id));
+    this.recent.items = recent.filter((r) => !ids.has(r.id));
+    let recentChanged = this.recent.items.length !== recent.length;
+    if (this.recent.previousId && ids.has(this.recent.previousId)) {
       this.recent.previousId = undefined;
+      recentChanged = true;
     }
-    if (this.recent.items.length !== prevRecentLen) {
-      await this.saveRecent();
+    if (hideDiscovered) {
+      const hidden = new Set(this.recent.hiddenDiscoveredIds);
+      for (const id of ids) {
+        if (this.discovered.has(id)) hidden.add(id);
+      }
+      if (hidden.size !== (this.recent.hiddenDiscoveredIds?.length ?? 0)) {
+        this.recent.hiddenDiscoveredIds = [...hidden];
+        recentChanged = true;
+      }
     }
+    await Promise.all([
+      this.synced.projects.length !== saved.length && this.saveSynced(),
+      recentChanged && this.saveRecent(),
+    ]);
   }
 
   async createGroup(name: string): Promise<ProjectGroup> {
@@ -372,6 +407,8 @@ export class ProjectStore {
     this.synced = this.loadSynced();
     this.recent = this.loadRecent();
 
+    const beforeSaved = new Map(this.synced.projects.map((p) => [p.id, p]));
+    const beforeRecent = new Map(this.recent.items.map((p) => [p.id, p]));
     const localById = new Map<string, string>();
     for (const p of this.synced.projects) {
       if (p.kind !== 'remote' && !localById.has(p.id)) {
@@ -385,45 +422,37 @@ export class ProjectStore {
     }
 
     const missingIds = new Set<string>();
-    await Promise.all(
-      Array.from(localById.entries()).map(async ([id, resolvedPath]) => {
-        const exists = await existsCheck(resolvedPath);
-        if (!exists) {
-          missingIds.add(id);
+    const entries = localById.entries();
+    const checkNext = async () => {
+      for (const [id, resolvedPath] of entries) {
+        if (!(await existsCheck(resolvedPath))) missingIds.add(id);
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(8, localById.size) }, checkNext));
+    if (missingIds.size) {
+      // A project can be saved or reopened in another window during the filesystem checks.
+      this.reloadFromAdapters();
+      for (const project of this.synced.projects) {
+        if (missingIds.has(project.id) &&
+            JSON.stringify(beforeSaved.get(project.id)) !== JSON.stringify(project)) {
+          missingIds.delete(project.id);
         }
-      })
-    );
-
-    if (missingIds.size === 0) {
-      return 0;
+      }
+      for (const item of this.recent.items) {
+        if (beforeRecent.get(item.id)?.lastOpenedAt !== item.lastOpenedAt) missingIds.delete(item.id);
+      }
+      await this.removeRecords(missingIds, false);
+      for (const id of missingIds) this.discovered.delete(id);
     }
-
-    const prevSyncedLen = this.synced.projects.length;
-    this.synced.projects = this.synced.projects.filter((p) => !missingIds.has(p.id));
-    if (this.synced.projects.length !== prevSyncedLen) {
-      await this.saveSynced();
-    }
-
-    const prevRecentLen = this.recent.items.length;
-    this.recent.items = this.recent.items.filter((r) => !missingIds.has(r.id));
-    let recentChanged = this.recent.items.length !== prevRecentLen;
-    if (this.recent.previousId && missingIds.has(this.recent.previousId)) {
-      this.recent.previousId = undefined;
-      recentChanged = true;
-    }
-    if (recentChanged) {
-      await this.saveRecent();
-    }
-
     return missingIds.size;
   }
 
-  getPreviousProject(currentPrimaryRawPath?: string): ResolvedProject | undefined {
+  getPreviousProject(currentPrimaryRawPath?: string, snapshot?: ProjectSnapshot): ResolvedProject | undefined {
     const currentId = currentPrimaryRawPath
       ? makeProjectId(toStoredPath(currentPrimaryRawPath, this.homeDir))
       : undefined;
 
-    const all = this.getSnapshot([]).allFlatRecent;
+    const all = (snapshot ?? this.getSnapshot([])).allFlatRecent;
     if (this.recent.previousId && this.recent.previousId !== currentId) {
       const prev = all.find((p) => p.id === this.recent.previousId);
       if (prev) {
@@ -431,7 +460,60 @@ export class ProjectStore {
       }
     }
 
-    return all.find((p) => p.id !== currentId && p.lastOpenedAt !== undefined);
+    const latest = this.recent.items.find((p) => p.id !== currentId);
+    return latest && all.find((p) => p.id === latest.id);
+  }
+
+  getPrimaryProject(entries: ActiveEntry[]): ResolvedProject | undefined {
+    const entry = entries.find((e) => e.isPrimary) ?? entries[0];
+    if (!entry) return undefined;
+    const storedPath = toStoredPath(entry.rawPathOrUri, this.homeDir);
+    if (!storedPath) return undefined;
+    const id = makeProjectId(storedPath);
+    const saved = this.synced.projects.find((p) => p.id === id);
+    const recent = this.recent.items.find((p) => p.id === id);
+    const group = saved?.groupId ? this.synced.groups.find((g) => g.id === saved.groupId) : undefined;
+    return this.resolveProject(id, saved, recent, { storedPath, isPrimary: entry.isPrimary }, group);
+  }
+
+  private resolveProject(
+    id: string,
+    saved: ProjectRecord | undefined,
+    recent: RecentRecord | undefined,
+    active: { storedPath: string; isPrimary: boolean } | undefined,
+    group: ProjectGroup | undefined
+  ): ResolvedProject {
+    const disc = this.discovered.get(id);
+    const storedPath =
+      saved?.storedPath ?? recent?.storedPath ?? disc?.storedPath ?? active?.storedPath ?? id;
+    const name = saved?.name ?? recent?.name ?? disc?.name ?? inferProjectName(storedPath);
+    const alias = saved?.alias;
+    const kind = saved?.kind ?? recent?.kind ?? disc?.kind ?? inferProjectKind(storedPath);
+    const source: ResolvedProject['source'] = saved
+      ? 'saved'
+      : recent
+        ? 'recent'
+        : 'discovered';
+
+    return {
+      id,
+      storedPath,
+      resolvedPath: fromStoredPath(storedPath, this.homeDir),
+      shortPath: formatShortPath(storedPath, this.homeDir),
+      name,
+      displayName: alias || name,
+      alias,
+      kind,
+      pinned: Boolean(saved?.pinned),
+      groupId: group?.id,
+      groupName: group?.name,
+      saved: Boolean(saved),
+      addedAt: saved?.addedAt,
+      lastOpenedAt: recent?.lastOpenedAt,
+      source,
+      isCurrent: Boolean(active?.isPrimary),
+      isAttached: Boolean(active && !active.isPrimary),
+    };
   }
 
   getSnapshot(activeEntries: ActiveEntry[]): ProjectSnapshot {
@@ -466,44 +548,10 @@ export class ProjectStore {
       }
     }
 
-    const resolveId = (id: string, fallbackStoredPath?: string): ResolvedProject => {
+    const resolveId = (id: string) => {
       const saved = savedMap.get(id);
-      const recent = recentMap.get(id);
-      const disc = this.discovered.get(id);
-      const active = activeById.get(id);
-
-      const storedPath =
-        saved?.storedPath ?? recent?.storedPath ?? disc?.storedPath ?? active?.storedPath ?? fallbackStoredPath ?? id;
-      const name = saved?.name ?? recent?.name ?? disc?.name ?? inferProjectName(storedPath);
-      const alias = saved?.alias;
-      const kind = saved?.kind ?? recent?.kind ?? disc?.kind ?? inferProjectKind(storedPath);
-      const groupId = saved?.groupId && groupMap.has(saved.groupId) ? saved.groupId : undefined;
-      const groupName = groupId ? groupMap.get(groupId)?.name : undefined;
-      const source: ResolvedProject['source'] = saved
-        ? 'saved'
-        : recent
-          ? 'recent'
-          : 'discovered';
-
-      return {
-        id,
-        storedPath,
-        resolvedPath: fromStoredPath(storedPath, this.homeDir),
-        shortPath: formatShortPath(storedPath, this.homeDir),
-        name,
-        displayName: alias || name,
-        alias,
-        kind,
-        pinned: Boolean(saved?.pinned),
-        groupId,
-        groupName,
-        saved: Boolean(saved),
-        addedAt: saved?.addedAt,
-        lastOpenedAt: recent?.lastOpenedAt,
-        source,
-        isCurrent: Boolean(active?.isPrimary),
-        isAttached: Boolean(active && !active.isPrimary),
-      };
+      return this.resolveProject(id, saved, recentMap.get(id), activeById.get(id),
+        saved?.groupId ? groupMap.get(saved.groupId) : undefined);
     };
 
     const current: ResolvedProject[] = activeIdsOrdered
@@ -514,7 +562,10 @@ export class ProjectStore {
     const allIds = new Set<string>();
     for (const id of savedMap.keys()) allIds.add(id);
     for (const id of recentMap.keys()) allIds.add(id);
-    for (const id of this.discovered.keys()) allIds.add(id);
+    const hidden = new Set(this.recent.hiddenDiscoveredIds);
+    for (const id of this.discovered.keys()) {
+      if (!hidden.has(id)) allIds.add(id);
+    }
 
     const resolvedAll = Array.from(allIds).map((id) => resolveId(id));
 
@@ -529,38 +580,31 @@ export class ProjectStore {
       return a.displayName.localeCompare(b.displayName);
     };
 
-    const pinned = resolvedAll.filter((p) => p.pinned).sort(compareByRecencyThenName);
-    const pinnedIds = new Set(pinned.map((p) => p.id));
+    const pinned: ResolvedProject[] = [];
+    const discovered: ResolvedProject[] = [];
 
-    const groupedIds = new Set<string>();
-    const groups: GroupedSection[] = this.getGroups().map((group) => {
-      const projects = resolvedAll
-        .filter((p) => !pinnedIds.has(p.id) && p.groupId === group.id)
-        .sort(compareByRecencyThenName);
-      for (const p of projects) {
-        groupedIds.add(p.id);
+    const buckets = new Map<string, ResolvedProject[]>();
+    const recent: ResolvedProject[] = [];
+    for (const project of resolvedAll) {
+      if (project.pinned) {
+        pinned.push(project);
+      } else if (project.groupId) {
+        const bucket = buckets.get(project.groupId) ?? [];
+        bucket.push(project);
+        buckets.set(project.groupId, bucket);
+      } else if (project.lastOpenedAt !== undefined || project.saved) {
+        recent.push(project);
+      } else {
+        discovered.push(project);
       }
-      return { group, projects };
-    });
-
-    const recent = resolvedAll
-      .filter(
-        (p) =>
-          !pinnedIds.has(p.id) &&
-          !groupedIds.has(p.id) &&
-          (p.lastOpenedAt !== undefined || p.saved)
-      )
-      .sort(compareByRecencyThenName);
-    const recentIds = new Set(recent.map((p) => p.id));
-
-    const discovered = resolvedAll
-      .filter(
-        (p) =>
-          !pinnedIds.has(p.id) &&
-          !groupedIds.has(p.id) &&
-          !recentIds.has(p.id)
-      )
-      .sort((a, b) => a.displayName.localeCompare(b.displayName));
+    }
+    const groups: GroupedSection[] = this.getGroups().map((group) => ({
+      group,
+      projects: (buckets.get(group.id) ?? []).sort(compareByRecencyThenName),
+    }));
+    recent.sort(compareByRecencyThenName);
+    pinned.sort(compareByRecencyThenName);
+    discovered.sort((a, b) => a.displayName.localeCompare(b.displayName));
 
     const allFlatRecent = [...resolvedAll].sort((a, b) => {
       if (a.pinned !== b.pinned) {
@@ -603,82 +647,59 @@ export class ProjectStore {
 
     const incoming = parsed as SyncedStoreData;
     this.synced = this.loadSynced();
-    const validGroups = incoming.groups.filter(
-      (g): g is ProjectGroup =>
-        Boolean(g && typeof g.id === 'string' && typeof g.name === 'string' && g.name.trim())
-    );
-    const validProjects = incoming.projects.filter(
-      (p): p is ProjectRecord =>
-        Boolean(p && typeof p.storedPath === 'string' && p.storedPath.trim())
-    );
+    const base = mode === 'replace' ? DEFAULT_SYNCED : this.synced;
+    const groups = new Map(base.groups.map((g) => [g.id, g]));
+    const projects = new Map(base.projects.map((p) => [p.id, p]));
+    const seenGroups = new Set<string>();
+    const seenProjects = new Set<string>();
 
-    if (mode === 'replace') {
-      this.synced = {
-        version: 1,
-        groups: validGroups.map((g, idx) => ({
-          id: g.id,
-          name: g.name.trim(),
-          order: typeof g.order === 'number' ? g.order : idx,
-        })),
-        projects: validProjects.map((p) => {
-          const storedPath = toStoredPath(p.storedPath, this.homeDir);
-          return {
-            id: makeProjectId(storedPath),
-            storedPath,
-            name: p.name?.trim() || inferProjectName(storedPath),
-            alias: p.alias?.trim() || undefined,
-            kind: p.kind ?? inferProjectKind(storedPath),
-            pinned: Boolean(p.pinned),
-            groupId: p.groupId || undefined,
-            saved: true,
-            addedAt: typeof p.addedAt === 'number' ? p.addedAt : Date.now(),
-          };
-        }),
-      };
-      await this.saveSynced();
-      return {
-        groupsAdded: this.synced.groups.length,
-        projectsAdded: this.synced.projects.length,
-      };
-    }
-
-    let groupsAdded = 0;
-    let projectsAdded = 0;
-    const existingGroupIds = new Set(this.synced.groups.map((g) => g.id));
-    for (const g of validGroups) {
-      if (!existingGroupIds.has(g.id)) {
-        this.synced.groups.push({
-          id: g.id,
-          name: g.name.trim(),
-          order: typeof g.order === 'number' ? g.order : this.synced.groups.length,
-        });
-        existingGroupIds.add(g.id);
-        groupsAdded++;
+    // Build the entire candidate separately so a malformed row cannot partially replace the library.
+    for (const [index, group] of incoming.groups.entries()) {
+      if (!group || typeof group.id !== 'string' || !group.id.trim() ||
+          typeof group.name !== 'string' || !group.name.trim() ||
+          (group.order !== undefined && !Number.isFinite(group.order)) ||
+          seenGroups.has(group.id)) {
+        throw new Error(`Invalid or duplicate group at groups[${index}]`);
+      }
+      seenGroups.add(group.id);
+      if (!groups.has(group.id)) {
+        groups.set(group.id, { id: group.id, name: group.name.trim(), order: group.order ?? groups.size });
       }
     }
 
-    const existingProjectIds = new Set(this.synced.projects.map((p) => p.id));
-    for (const p of validProjects) {
-      const storedPath = toStoredPath(p.storedPath, this.homeDir);
+    for (const [index, project] of incoming.projects.entries()) {
+      const invalid = () => new Error(`Invalid or duplicate project at projects[${index}]`);
+      if (!project || typeof project.storedPath !== 'string' || !project.storedPath.trim() ||
+          (project.name !== undefined && typeof project.name !== 'string') ||
+          (project.alias !== undefined && typeof project.alias !== 'string') ||
+          (project.pinned !== undefined && typeof project.pinned !== 'boolean') ||
+          (project.addedAt !== undefined && !Number.isFinite(project.addedAt)) ||
+          (project.groupId !== undefined && !groups.has(project.groupId))) {
+        throw invalid();
+      }
+      const storedPath = toStoredPath(project.storedPath, this.homeDir);
       const id = makeProjectId(storedPath);
-      if (!existingProjectIds.has(id)) {
-        this.synced.projects.push({
-          id,
-          storedPath,
-          name: p.name?.trim() || inferProjectName(storedPath),
-          alias: p.alias?.trim() || undefined,
-          kind: p.kind ?? inferProjectKind(storedPath),
-          pinned: Boolean(p.pinned),
-          groupId: p.groupId && existingGroupIds.has(p.groupId) ? p.groupId : undefined,
-          saved: true,
-          addedAt: typeof p.addedAt === 'number' ? p.addedAt : Date.now(),
+      const kind = inferProjectKind(storedPath);
+      if (!id || seenProjects.has(id) || (project.kind !== undefined && project.kind !== kind)) {
+        throw invalid();
+      }
+      seenProjects.add(id);
+      if (!projects.has(id)) {
+        projects.set(id, {
+          id, storedPath, kind, saved: true,
+          name: project.name?.trim() || inferProjectName(storedPath),
+          alias: project.alias?.trim() || undefined,
+          pinned: Boolean(project.pinned),
+          groupId: project.groupId,
+          addedAt: project.addedAt ?? Date.now(),
         });
-        existingProjectIds.add(id);
-        projectsAdded++;
       }
     }
-
+    this.synced = { version: 1, groups: [...groups.values()], projects: [...projects.values()] };
     await this.saveSynced();
-    return { groupsAdded, projectsAdded };
+    return {
+      groupsAdded: groups.size - base.groups.length,
+      projectsAdded: projects.size - base.projects.length,
+    };
   }
 }

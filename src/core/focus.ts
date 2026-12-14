@@ -33,7 +33,7 @@ export class FocusIntentStore {
       return undefined;
     }
 
-    if (activeProjectIds.length === 0 || activeProjectIds.includes(intent.projectId)) {
+    if (activeProjectIds.includes(intent.projectId)) {
       await this.adapter.update(FOCUS_INTENT_KEY, undefined);
       return intent;
     }

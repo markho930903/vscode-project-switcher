@@ -17,6 +17,70 @@ import {
 
 export type QuickPickMode = 'currentWindow' | 'newWindow';
 
+export const QUICK_PICK_CONTEXT_KEY = 'projectSwitcher.quickPickOpen';
+
+interface ActiveQuickPickSession {
+  openAlternate: () => Promise<void>;
+  toggleAttach: () => Promise<void>;
+  toggleMode: () => void;
+  setMode: (nextMode: QuickPickMode) => void;
+  dispose: () => void;
+}
+
+let activeQuickPickSession: ActiveQuickPickSession | undefined;
+
+function setQuickPickContext(open: boolean): void {
+  void vscode.commands?.executeCommand?.('setContext', QUICK_PICK_CONTEXT_KEY, open);
+}
+
+/**
+ * Opens the currently highlighted QuickPick project in the opposite window
+ * of the active QuickPick mode (new window in switch mode, or current window
+ * in new-window mode).
+ */
+export async function triggerQuickPickAlternateOpen(): Promise<void> {
+  await activeQuickPickSession?.openAlternate();
+}
+
+/**
+ * Attaches or detaches the currently highlighted QuickPick project in the
+ * current workspace.
+ */
+export async function triggerQuickPickToggleAttach(): Promise<void> {
+  await activeQuickPickSession?.toggleAttach();
+}
+
+/**
+ * Toggles the window mode of an open QuickPick session in place.
+ * Returns false if no QuickPick session is currently active.
+ */
+export function toggleActiveQuickPickMode(): boolean {
+  if (!activeQuickPickSession) {
+    return false;
+  }
+  activeQuickPickSession.toggleMode();
+  return true;
+}
+
+/**
+ * Switches an open QuickPick session to the given window mode in place.
+ * Returns false if no QuickPick session is currently active.
+ */
+export function setActiveQuickPickMode(nextMode: QuickPickMode): boolean {
+  if (!activeQuickPickSession) {
+    return false;
+  }
+  activeQuickPickSession.setMode(nextMode);
+  return true;
+}
+
+/**
+ * Disposes any active QuickPick session and resets its VS Code context key.
+ */
+export function disposeActiveQuickPickSession(): void {
+  activeQuickPickSession?.dispose();
+}
+
 type QuickPickView = 'projects' | 'scopes' | 'projectActions';
 
 type HeaderOrItemAction =
@@ -270,10 +334,11 @@ export async function showProjectQuickPick(
           ? vscode.l10n.t('No projects found. Add a project or configure scanRoots.')
           : vscode.l10n.t('No projects in "{0}". Clear filter or pick another category.', getScopeLabel(activeScope, store));
     } else {
+      const modKey = process.platform === 'darwin' ? 'Cmd' : 'Ctrl';
       qp.placeholder =
         mode === 'newWindow'
-          ? vscode.l10n.t('Select a project to open in a new window...')
-          : vscode.l10n.t('Search by project name, group, branch, or path...');
+          ? vscode.l10n.t('Open in New Window... ({0}+Enter: Current Window · Alt+Enter: Attach)', modKey)
+          : vscode.l10n.t('Search projects... ({0}+Enter: New Window · Alt+Enter: Attach)', modKey);
     }
 
     qp.buttons = [
@@ -381,14 +446,13 @@ export async function showProjectQuickPick(
     };
   };
 
-  const buildItemsSync = (): { items: ProjectQuickPickItem[]; uncachedFolders: Map<string, string> } => {
-    const snapshot = store.getSnapshot(getActiveWorkspaceEntries());
+  const buildItemsSync = (snapshot: ProjectSnapshot) => {
     const items: ProjectQuickPickItem[] = [];
     const uncachedFolders = new Map<string, string>();
 
     if (activeScope.startsWith('group:')) {
       const groupId = activeScope.slice('group:'.length);
-      if (!store.getGroups().some((g) => g.id === groupId)) {
+      if (!snapshot.groups.some(({ group }) => group.id === groupId)) {
         activeScope = 'all';
       }
     }
@@ -500,7 +564,11 @@ export async function showProjectQuickPick(
     return { items, uncachedFolders };
   };
 
-  const applyActiveFocus = (items: ProjectQuickPickItem[], preferredId?: string) => {
+  const applyActiveFocus = (
+    items: ProjectQuickPickItem[],
+    snapshot: ProjectSnapshot,
+    preferredId?: string
+  ) => {
     const projectItems = items.filter((item) => Boolean(item.project));
     if (projectItems.length === 0) {
       return;
@@ -515,7 +583,7 @@ export async function showProjectQuickPick(
     }
 
     // IDEA-style default focus: highlight the previous project for instant ping-pong switching
-    const prev = store.getPreviousProject(getPrimaryWorkspaceRawUri());
+    const prev = store.getPreviousProject(getPrimaryWorkspaceRawUri(), snapshot);
     if (prev) {
       const prevItem = projectItems.find((item) => item.project?.id === prev.id);
       if (prevItem) {
@@ -528,14 +596,21 @@ export async function showProjectQuickPick(
     qp.activeItems = [firstOther ?? projectItems[0]];
   };
 
-  const renderProjectsSync = (preferredFocusId?: string): Map<string, string> => {
+  const renderProjectsSync = (preferredFocusId?: string, reveal = false): Map<string, string> => {
     view = 'projects';
     const activeId = preferredFocusId ?? qp.activeItems[0]?.project?.id;
-    const { items, uncachedFolders } = buildItemsSync();
+    const snapshot = store.getSnapshot(getActiveWorkspaceEntries());
+    if (reveal && preferredFocusId && activeScope !== 'all') {
+      const target = snapshot.allFlatRecent.find((p) => p.id === preferredFocusId);
+      if (target && !matchesProjectScope(target, activeScope)) {
+        activeScope = 'all';
+      }
+    }
+    const { items, uncachedFolders } = buildItemsSync(snapshot);
     const hasProjects = items.some((item) => Boolean(item.project));
     updateProjectsHeader(hasProjects);
     qp.items = items;
-    applyActiveFocus(items, activeId);
+    applyActiveFocus(items, snapshot, activeId);
     return uncachedFolders;
   };
 
@@ -544,7 +619,12 @@ export async function showProjectQuickPick(
     store.reloadFromAdapters();
     const snapshot = store.getSnapshot(getActiveWorkspaceEntries());
     const allProjects = collectAllProjects(snapshot);
-    const groups = store.getGroups();
+    const groupCounts = new Map<string, number>();
+    for (const project of allProjects) {
+      if (project.groupId) {
+        groupCounts.set(project.groupId, (groupCounts.get(project.groupId) ?? 0) + 1);
+      }
+    }
 
     const scopeCount = (scope: SwitcherScope): number =>
       allProjects.filter((p) => matchesProjectScope(p, scope)).length;
@@ -589,13 +669,13 @@ export async function showProjectQuickPick(
       kind: vscode.QuickPickItemKind.Separator,
     });
 
-    for (const group of groups) {
+    for (const { group } of snapshot.groups) {
       const scopeId: SwitcherScope = `group:${group.id}`;
-      items.push(makeScopeItem(scopeId, '$(folder-library)', group.name, scopeCount(scopeId)));
+      items.push(makeScopeItem(scopeId, '$(folder-library)', group.name, groupCounts.get(group.id) ?? 0));
     }
 
     const ungroupedCount = scopeCount('ungrouped');
-    if (groups.length > 0 && ungroupedCount > 0) {
+    if (snapshot.groups.length > 0 && ungroupedCount > 0) {
       items.push(
         makeScopeItem('ungrouped', '$(list-flat)', vscode.l10n.t('Ungrouped'), ungroupedCount)
       );
@@ -687,18 +767,14 @@ export async function showProjectQuickPick(
         label: `$(copy) ${vscode.l10n.t('Copy Project Path')}`,
         projectMenuAction: 'copyPath',
       },
-      ...(project.source !== 'discovered'
-        ? [
-            {
-              label: '',
-              kind: vscode.QuickPickItemKind.Separator,
-            },
-            {
-              label: `$(trash) ${vscode.l10n.t('Remove from List')}`,
-              projectMenuAction: 'remove' as const,
-            },
-          ]
-        : []),
+      {
+        label: '',
+        kind: vscode.QuickPickItemKind.Separator,
+      },
+      {
+        label: `$(trash) ${vscode.l10n.t('Remove from List')}`,
+        projectMenuAction: 'remove',
+      },
     ];
 
     qp.title = project.displayName;
@@ -804,7 +880,9 @@ export async function showProjectQuickPick(
     } else if (tagged.action === 'pin') {
       await store.togglePin(project.id, project);
       callbacks.onChanged();
-      renderProjectsSync(project.id);
+      if (!disposed && view === 'projects') {
+        renderProjectsSync(project.id);
+      }
     } else if (tagged.action === 'moreActions') {
       qp.value = '';
       renderProjectActionsSync(project);
@@ -858,6 +936,7 @@ export async function showProjectQuickPick(
       } else if (menuAction === 'togglePin') {
         await store.togglePin(target.id, target);
         callbacks.onChanged();
+        if (disposed || actionProjectId !== target.id) return;
         qp.value = '';
         renderProjectsSync(target.id);
         actionProjectId = undefined;
@@ -881,6 +960,7 @@ export async function showProjectQuickPick(
       } else if (menuAction === 'remove') {
         await store.removeProject(target.id);
         callbacks.onChanged();
+        if (disposed || actionProjectId !== target.id) return;
         qp.value = '';
         actionProjectId = undefined;
         renderProjectsSync();
@@ -931,12 +1011,84 @@ export async function showProjectQuickPick(
     }
   });
 
-  qp.onDidHide(() => {
-    disposed = true;
-    qp.dispose();
-  });
+  const applyMode = (nextMode: QuickPickMode) => {
+    if (disposed || (mode === nextMode && view === 'projects')) {
+      return;
+    }
+    mode = nextMode;
+    if (view === 'projects') {
+      renderProjectsSync();
+    } else {
+      qp.value = '';
+      actionProjectId = undefined;
+      const uncached = renderProjectsSync();
+      void resolveBranchesInBackground(uncached);
+    }
+  };
 
-  const uncached = renderProjectsSync(options.focusProjectId);
+  const cleanup = () => {
+    if (disposed) {
+      return;
+    }
+    disposed = true;
+    if (activeQuickPickSession === session) {
+      activeQuickPickSession = undefined;
+      setQuickPickContext(false);
+    }
+    qp.dispose?.();
+  };
+
+  const session: ActiveQuickPickSession = {
+    openAlternate: async () => {
+      if (disposed || view !== 'projects') {
+        return;
+      }
+      const project = qp.activeItems[0]?.project;
+      if (!project) {
+        return;
+      }
+      qp.hide();
+      if (mode === 'newWindow') {
+        await switchInCurrentWindow(project, store, options.focusStore, config);
+      } else {
+        await openInNewWindow(project, store, options.focusStore, config);
+      }
+    },
+    toggleAttach: async () => {
+      if (disposed || view !== 'projects') {
+        return;
+      }
+      const project = qp.activeItems[0]?.project;
+      if (!project || project.isCurrent) {
+        return;
+      }
+      qp.hide();
+      if (project.isAttached) {
+        await detachFromWorkspace(project, homeDir);
+      } else {
+        await attachToWorkspace(project, store, homeDir, config);
+      }
+      callbacks.onChanged();
+    },
+    toggleMode: () => {
+      applyMode(mode === 'newWindow' ? 'currentWindow' : 'newWindow');
+    },
+    setMode: (nextMode: QuickPickMode) => {
+      applyMode(nextMode);
+    },
+    dispose: () => {
+      if (!disposed) {
+        qp.hide();
+        cleanup();
+      }
+    },
+  };
+
+  qp.onDidHide(cleanup);
+
+  const uncached = renderProjectsSync(options.focusProjectId, true);
+  activeQuickPickSession = session;
+  setQuickPickContext(true);
   qp.show();
   void resolveBranchesInBackground(uncached);
 }

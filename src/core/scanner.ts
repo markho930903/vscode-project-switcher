@@ -8,6 +8,7 @@ export interface ScanOptions {
   maxDepth: number;
   ignore: string[];
   markers: string[];
+  signal?: AbortSignal;
 }
 
 /**
@@ -37,11 +38,7 @@ export async function scanProjectRoots(
     }
   };
 
-  const walk = async (dirPath: string, depth: number): Promise<void> => {
-    if (depth > maxDepth) {
-      return;
-    }
-
+  const scanDirectory = async (dirPath: string, depth: number, next: string[]) => {
     let entries;
     try {
       entries = await fs.readdir(dirPath, { withFileTypes: true });
@@ -49,55 +46,49 @@ export async function scanProjectRoots(
       return;
     }
 
-    let hasMarker = false;
-    const subDirs: string[] = [];
-
+    const hasMarker = depth > 0 && entries.some((entry) => markerSet.has(entry.name));
     for (const entry of entries) {
       const name = entry.name;
       if (entry.isFile() && name.toLowerCase().endsWith('.code-workspace')) {
         addEntry(path.join(dirPath, name), 'workspace');
       }
 
-      if (depth > 0 && markerSet.has(name)) {
-        hasMarker = true;
+      if (
+        !hasMarker &&
+        depth < maxDepth &&
+        entry.isDirectory() &&
+        !ignoreSet.has(name) &&
+        !name.startsWith('.')
+      ) {
+        next.push(path.join(dirPath, name));
       }
-
-      if (entry.isDirectory()) {
-        if (ignoreSet.has(name) || name.startsWith('.')) {
-          continue;
-        }
-        subDirs.push(path.join(dirPath, name));
-      }
     }
-
-    if (depth > 0 && hasMarker) {
-      addEntry(dirPath, 'folder');
-      return;
-    }
-
-    if (depth >= maxDepth) {
-      return;
-    }
-
-    await Promise.all(subDirs.map((subDir) => walk(subDir, depth + 1)));
+    if (hasMarker) addEntry(dirPath, 'folder');
   };
 
+  let level: string[] = [];
   for (const rawRoot of roots) {
     const trimmed = rawRoot.trim();
     if (!trimmed) {
       continue;
     }
-    const resolvedRoot = fromStoredPath(trimmed, options.homeDir);
-    try {
-      const stat = await fs.stat(resolvedRoot);
-      if (!stat.isDirectory()) {
-        continue;
-      }
-    } catch {
-      continue;
-    }
+    level.push(fromStoredPath(trimmed, options.homeDir));
+  }
 
-    await walk(resolvedRoot, 0);
+  // Share one concurrency limit across all roots, including wide directory trees.
+  for (let depth = 0; level.length > 0; depth++) {
+    const next: string[] = [];
+    const dirs = new Set(level).values();
+    const worker = async () => {
+      while (!options.signal?.aborted) {
+        const dir = dirs.next();
+        if (dir.done) break;
+        await scanDirectory(dir.value, depth, next);
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(8, level.length) }, worker));
+    if (options.signal?.aborted) return [];
+    level = next;
   }
 
   return Array.from(results.values()).sort((a, b) => a.name.localeCompare(b.name));

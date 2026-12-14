@@ -1,4 +1,6 @@
 {
+  "Removed {0} missing project(s). Kept {1} inaccessible path(s).": "已移除 {0} 个失效项目，保留 {1} 个无法访问的路径。",
+  "Replace all saved projects and groups with the imported data?": "确定用导入的数据替换所有已保存的项目和分组吗？",
   "Current & Attached": "当前与已附加",
   "Pinned": "已置顶",
   "Recent": "最近打开",
@@ -142,5 +144,7 @@
   "Filter Projects": "筛选项目",
   "Select a category or group to filter projects...": "选择要筛选的项目分类或分组...",
   "Organize": "整理与分组",
-  "System": "系统操作"
+  "System": "系统操作",
+  "Search projects... ({0}+Enter: New Window · Alt+Enter: Attach)": "搜索项目... ({0}+Enter 新窗口 · Alt+Enter 附加)",
+  "Open in New Window... ({0}+Enter: Current Window · Alt+Enter: Attach)": "在新窗口打开项目... ({0}+Enter 当前窗口 · Alt+Enter 附加)"
 }

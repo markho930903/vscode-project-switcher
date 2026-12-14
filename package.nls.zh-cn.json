@@ -7,6 +7,8 @@
   "cmd.quickSwitch.title": "快速切换项目...",
   "cmd.openPanel.title": "打开 IDEA 风格项目切换面板",
   "cmd.quickOpenInNewWindow.title": "在新窗口打开项目...",
+  "cmd.quickPickOpenAlternate.title": "快捷弹窗：在反向窗口打开当前选中项目",
+  "cmd.quickPickToggleAttach.title": "快捷弹窗：附加或分离当前选中项目",
   "cmd.openFolderInNewWindow.title": "在新窗口打开本地目录...",
   "cmd.openEmptyNewWindow.title": "打开空白新窗口",
   "cmd.switchPrevious.title": "切换回上一个项目",

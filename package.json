@@ -67,6 +67,16 @@
         "icon": "$(empty-window)"
       },
       {
+        "command": "projectSwitcher.quickPickOpenAlternate",
+        "title": "%cmd.quickPickOpenAlternate.title%",
+        "category": "%ext.displayName%"
+      },
+      {
+        "command": "projectSwitcher.quickPickToggleAttach",
+        "title": "%cmd.quickPickToggleAttach.title%",
+        "category": "%ext.displayName%"
+      },
+      {
         "command": "projectSwitcher.openFolderInNewWindow",
         "title": "%cmd.openFolderInNewWindow.title%",
         "category": "%ext.displayName%",
@@ -464,6 +474,16 @@
           "when": "view == projectSwitcher.projects && viewItem == group",
           "group": "1_group@5"
         }
+      ],
+      "commandPalette": [
+        {
+          "command": "projectSwitcher.quickPickOpenAlternate",
+          "when": "false"
+        },
+        {
+          "command": "projectSwitcher.quickPickToggleAttach",
+          "when": "false"
+        }
       ]
     },
     "keybindings": [
@@ -474,13 +494,25 @@
       },
       {
         "command": "projectSwitcher.quickOpenInNewWindow",
-        "key": "ctrl+shift+alt+p",
-        "mac": "cmd+shift+alt+p"
+        "key": "ctrl+alt+n",
+        "mac": "cmd+alt+n"
       },
       {
         "command": "projectSwitcher.switchPrevious",
         "key": "ctrl+alt+o",
         "mac": "cmd+alt+o"
+      },
+      {
+        "command": "projectSwitcher.quickPickOpenAlternate",
+        "key": "ctrl+enter",
+        "mac": "cmd+enter",
+        "when": "inQuickOpen && projectSwitcher.quickPickOpen"
+      },
+      {
+        "command": "projectSwitcher.quickPickToggleAttach",
+        "key": "alt+enter",
+        "mac": "alt+enter",
+        "when": "inQuickOpen && projectSwitcher.quickPickOpen"
       }
     ],
     "configuration": {
@@ -604,7 +636,9 @@
     "test": "node --import tsx --test test/*.test.ts",
     "package": "npm run build && npx vsce package --no-dependencies --allow-missing-repository"
   },
-  "dependencies": {},
+  "dependencies": {
+    "jsonc-parser": "^3.3.1"
+  },
   "devDependencies": {
     "@types/node": "^22.0.0",
     "@types/vscode": "^1.85.0",
