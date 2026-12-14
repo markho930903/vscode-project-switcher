@@ -1,0 +1,13 @@
+.vscode/**
+.vscode-test/**
+.codegraph/**
+src/**
+test/**
+node_modules/**
+.gitignore
+tsconfig.json
+esbuild.mjs
+*.vsix
+**/*.map
+**/*.ts
+!dist/**

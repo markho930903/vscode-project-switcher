@@ -1,0 +1,815 @@
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import * as vscode from 'vscode';
+import { FocusIntentStore } from './core/focus.js';
+import { GitBranchCache } from './core/git.js';
+import { makeProjectId, toStoredPath } from './core/paths.js';
+import { scanProjectRoots } from './core/scanner.js';
+import { ProjectStore, SYNCED_STORE_KEY } from './core/store.js';
+import type { ProjectGroup, ResolvedProject } from './core/types.js';
+import { getConfig } from './vscode/config.js';
+import { showProjectQuickPick } from './vscode/quickPick.js';
+import { ProjectStatusBar } from './vscode/statusBar.js';
+import {
+  attachToWorkspace,
+  detachFromWorkspace,
+  focusDirectoryInExplorer,
+  getActiveWorkspaceEntries,
+  getPrimaryWorkspaceRawUri,
+  openEmptyNewWindow,
+  openInNewWindow,
+  openWithConfiguredAction,
+  switchInCurrentWindow,
+} from './vscode/switcher.js';
+import {
+  ProjectTreeDataProvider,
+  type ProjectLocation,
+  type TreeNode,
+  type TreeViewMode,
+} from './vscode/treeView.js';
+
+const VIEW_MODE_KEY = 'projectSwitcher.viewMode';
+
+function extractProject(arg: unknown): ResolvedProject | undefined {
+  if (!arg || typeof arg !== 'object') {
+    return undefined;
+  }
+  const node = arg as Partial<TreeNode>;
+  if (node.kind === 'project' && node.project) {
+    return node.project;
+  }
+  if ('storedPath' in arg && 'id' in arg) {
+    return arg as ResolvedProject;
+  }
+  return undefined;
+}
+
+function extractProjects(arg?: unknown, selected?: unknown): ResolvedProject[] {
+  const candidates = Array.isArray(selected) && selected.length > 0 ? selected : [arg];
+  const seen = new Set<string>();
+  const result: ResolvedProject[] = [];
+  for (const item of candidates) {
+    const project = extractProject(item);
+    if (project && !seen.has(project.id)) {
+      seen.add(project.id);
+      result.push(project);
+    }
+  }
+  return result;
+}
+
+function extractGroup(arg: unknown): ProjectGroup | undefined {
+  if (!arg || typeof arg !== 'object') {
+    return undefined;
+  }
+  const node = arg as Partial<TreeNode>;
+  if (node.kind === 'group' && node.group) {
+    return node.group;
+  }
+  return undefined;
+}
+
+export function activate(context: vscode.ExtensionContext): void {
+  if (typeof context.globalState.setKeysForSync === 'function') {
+    context.globalState.setKeysForSync([SYNCED_STORE_KEY]);
+  }
+
+  const homeDir = os.homedir();
+  const initialConfig = getConfig();
+  const store = new ProjectStore(
+    context.globalState,
+    context.globalState,
+    homeDir,
+    initialConfig.maxRecentItems
+  );
+  const focusStore = new FocusIntentStore(context.globalState);
+  const gitCache = new GitBranchCache();
+
+  const initialMode = context.globalState.get<TreeViewMode>(VIEW_MODE_KEY, 'grouped');
+  const treeProvider = new ProjectTreeDataProvider(
+    store,
+    gitCache,
+    getConfig,
+    initialMode,
+    (mode) => {
+      void context.globalState.update(VIEW_MODE_KEY, mode);
+    }
+  );
+
+  const statusBar = new ProjectStatusBar(store, gitCache, getConfig);
+
+  const treeView = vscode.window.createTreeView('projectSwitcher.projects', {
+    treeDataProvider: treeProvider,
+    dragAndDropController: treeProvider,
+    showCollapseAll: true,
+    canSelectMany: true,
+  });
+
+  const updateTreeDescription = () => {
+    treeView.description =
+      treeProvider.getViewMode() === 'recent'
+        ? vscode.l10n.t('Recent')
+        : vscode.l10n.t('Grouped');
+  };
+
+  const refreshUI = () => {
+    updateTreeDescription();
+    treeProvider.refresh();
+    void statusBar.update();
+  };
+
+  const revealProjectInTree = async (
+    projectId: string,
+    opts: { focus: boolean; preferredLocation?: ProjectLocation }
+  ): Promise<void> => {
+    if (!opts.focus && !treeView.visible) {
+      return;
+    }
+    treeProvider.ensureModel();
+    const node = treeProvider.findProjectNode(projectId, opts.preferredLocation);
+    if (!node) {
+      return;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    try {
+      await treeView.reveal(node, { select: true, focus: opts.focus, expand: true });
+    } catch {
+      // Ignore reveal errors when view container is unavailable or collapsed by host
+    }
+  };
+
+  const revealGroupInTree = async (groupId: string, focus: boolean): Promise<void> => {
+    if (!focus && !treeView.visible) {
+      return;
+    }
+    treeProvider.ensureModel();
+    const node = treeProvider.findGroupNode(groupId);
+    if (!node) {
+      return;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    try {
+      await treeView.reveal(node, { select: true, focus, expand: true });
+    } catch {
+      // Ignore reveal errors
+    }
+  };
+
+  const promptAddedProjectActions = (project: ResolvedProject) => {
+    const thisWindowLabel = vscode.l10n.t('This Window');
+    const newWindowLabel = vscode.l10n.t('New Window');
+    const attachLabel = vscode.l10n.t('Attach');
+
+    void vscode.window
+      .showInformationMessage(
+        vscode.l10n.t('Added project "{0}".', project.displayName),
+        thisWindowLabel,
+        newWindowLabel,
+        attachLabel
+      )
+      .then((choice) => {
+        const cfg = getConfig();
+        if (choice === thisWindowLabel) {
+          void switchInCurrentWindow(project, store, focusStore, cfg);
+        } else if (choice === newWindowLabel) {
+          void openInNewWindow(project, store, focusStore, cfg);
+        } else if (choice === attachLabel) {
+          void attachToWorkspace(project, store, homeDir, cfg).then(() => {
+            refreshUI();
+          });
+        }
+      });
+  };
+
+  const runScan = async (invalidateGit = false) => {
+    if (invalidateGit) {
+      gitCache.invalidate();
+    }
+    const cfg = getConfig();
+    if (cfg.scanRoots.length === 0) {
+      store.setDiscovered([]);
+      refreshUI();
+      return;
+    }
+    const discovered = await scanProjectRoots(cfg.scanRoots, {
+      homeDir,
+      maxDepth: cfg.scanDepth,
+      ignore: cfg.scanIgnore,
+      markers: cfg.scanMarkers,
+    });
+    store.setDiscovered(discovered);
+    refreshUI();
+  };
+
+  const recordActivePrimary = async (handleStartupFocus = false) => {
+    store.reloadFromAdapters();
+    const activeEntries = getActiveWorkspaceEntries();
+    const primary = getPrimaryWorkspaceRawUri();
+    if (primary) {
+      await store.recordOpened(primary);
+    }
+    refreshUI();
+
+    const cfg = getConfig();
+    if (handleStartupFocus && cfg.autoFocusOnChange) {
+      const activeIds = activeEntries
+        .map((e) => toStoredPath(e.rawPathOrUri, homeDir))
+        .filter(Boolean)
+        .map((sp) => makeProjectId(sp));
+      const intent = await focusStore.consumeIfMatches(activeIds);
+      if (intent) {
+        await focusDirectoryInExplorer(vscode.workspace.workspaceFolders?.[0]?.uri);
+      }
+    }
+
+    if (primary && cfg.autoFocusOnChange && treeView.visible) {
+      const primaryId = makeProjectId(toStoredPath(primary, homeDir));
+      await revealProjectInTree(primaryId, { focus: false, preferredLocation: 'current' });
+    }
+  };
+
+  const pickProjectInteractive = async (): Promise<ResolvedProject | undefined> => {
+    store.reloadFromAdapters();
+    const snapshot = store.getSnapshot(getActiveWorkspaceEntries());
+    const candidates = snapshot.allFlatRecent;
+    if (candidates.length === 0) {
+      return undefined;
+    }
+    const picked = await vscode.window.showQuickPick(
+      candidates.map((p) => ({
+        label: p.displayName,
+        description: p.shortPath,
+        project: p,
+      })),
+      { placeHolder: vscode.l10n.t('Switch Project') }
+    );
+    return picked?.project;
+  };
+
+  const addProjectFolder = async (opts?: {
+    groupId?: string;
+    fromQuickPick?: boolean;
+  }): Promise<string | undefined> => {
+    const uris = await vscode.window.showOpenDialog({
+      canSelectFiles: false,
+      canSelectFolders: true,
+      canSelectMany: true,
+      openLabel: vscode.l10n.t('Add'),
+      title: vscode.l10n.t('Select Project Folder'),
+    });
+    if (!uris || uris.length === 0) {
+      return undefined;
+    }
+
+    let lastSavedId: string | undefined;
+    for (const uri of uris) {
+      const record = await store.saveProject(
+        uri.toString(),
+        opts?.groupId ? { groupId: opts.groupId } : undefined
+      );
+      lastSavedId = record.id;
+    }
+
+    refreshUI();
+
+    const cfg = getConfig();
+    if (!opts?.fromQuickPick && lastSavedId && cfg.autoFocusOnChange) {
+      await revealProjectInTree(lastSavedId, {
+        focus: true,
+        preferredLocation: opts?.groupId ? 'group' : 'recent',
+      });
+    }
+
+    if (!opts?.fromQuickPick && lastSavedId) {
+      const snapshot = store.getSnapshot(getActiveWorkspaceEntries());
+      const resolved = snapshot.allFlatRecent.find((p) => p.id === lastSavedId);
+      if (uris.length === 1 && resolved) {
+        promptAddedProjectActions(resolved);
+      } else if (uris.length > 1) {
+        void vscode.window.showInformationMessage(
+          vscode.l10n.t('Added {0} projects.', uris.length)
+        );
+      }
+    }
+
+    return lastSavedId;
+  };
+
+  const addWorkspaceFile = async () => {
+    const uris = await vscode.window.showOpenDialog({
+      canSelectFiles: true,
+      canSelectFolders: false,
+      canSelectMany: false,
+      filters: { [vscode.l10n.t('VS Code Workspace')]: ['code-workspace'] },
+      openLabel: vscode.l10n.t('Add'),
+      title: vscode.l10n.t('Select VS Code Workspace File'),
+    });
+    if (!uris || uris.length === 0) {
+      return;
+    }
+
+    let lastSavedId: string | undefined;
+    for (const uri of uris) {
+      const record = await store.saveProject(uri.toString());
+      lastSavedId = record.id;
+    }
+
+    refreshUI();
+
+    const cfg = getConfig();
+    if (lastSavedId && cfg.autoFocusOnChange) {
+      await revealProjectInTree(lastSavedId, { focus: true, preferredLocation: 'recent' });
+    }
+    if (lastSavedId) {
+      const snapshot = store.getSnapshot(getActiveWorkspaceEntries());
+      const resolved = snapshot.allFlatRecent.find((p) => p.id === lastSavedId);
+      if (resolved) {
+        promptAddedProjectActions(resolved);
+      }
+    }
+  };
+
+  const openFolderInNewWindow = async () => {
+    const uris = await vscode.window.showOpenDialog({
+      canSelectFiles: false,
+      canSelectFolders: true,
+      canSelectMany: false,
+      openLabel: vscode.l10n.t('Open in New Window'),
+      title: vscode.l10n.t('Open Folder in New Window'),
+    });
+    if (!uris || uris.length === 0) {
+      return;
+    }
+    const saved = await store.saveProject(uris[0].toString());
+    refreshUI();
+    const snapshot = store.getSnapshot(getActiveWorkspaceEntries());
+    const resolved = snapshot.allFlatRecent.find((p) => p.id === saved.id);
+    if (resolved) {
+      await openInNewWindow(resolved, store, focusStore, getConfig());
+    }
+  };
+
+  const openQuickPick = (mode: 'currentWindow' | 'newWindow') =>
+    showProjectQuickPick(
+      store,
+      gitCache,
+      getConfig(),
+      homeDir,
+      {
+        onAddProject: (fromQuickPick) => addProjectFolder({ fromQuickPick }),
+        onOpenFolderInNewWindow: openFolderInNewWindow,
+        onRefresh: () => runScan(true),
+        onChanged: refreshUI,
+      },
+      { mode, focusStore }
+    );
+
+  context.subscriptions.push(
+    treeView,
+    statusBar,
+    treeView.onDidChangeVisibility((e) => {
+      if (!e.visible) {
+        return;
+      }
+      store.reloadFromAdapters();
+      refreshUI();
+      const primary = getPrimaryWorkspaceRawUri();
+      if (primary && getConfig().autoFocusOnChange) {
+        const primaryId = makeProjectId(toStoredPath(primary, homeDir));
+        void revealProjectInTree(primaryId, { focus: false, preferredLocation: 'current' });
+      }
+    }),
+    vscode.window.onDidChangeWindowState((e) => {
+      if (e.focused) {
+        store.reloadFromAdapters();
+        gitCache.invalidate();
+        refreshUI();
+      }
+    }),
+    vscode.workspace.onDidChangeWorkspaceFolders(() => {
+      void recordActivePrimary(false);
+    }),
+    vscode.workspace.onDidChangeConfiguration((e) => {
+      if (!e.affectsConfiguration('projectSwitcher')) {
+        return;
+      }
+      const cfg = getConfig();
+      store.setMaxRecentItems(cfg.maxRecentItems);
+      if (
+        e.affectsConfiguration('projectSwitcher.scanRoots') ||
+        e.affectsConfiguration('projectSwitcher.scanDepth') ||
+        e.affectsConfiguration('projectSwitcher.scanIgnore') ||
+        e.affectsConfiguration('projectSwitcher.scanMarkers')
+      ) {
+        void runScan(true);
+      } else {
+        refreshUI();
+      }
+    }),
+    vscode.commands.registerCommand('projectSwitcher.quickSwitch', () =>
+      openQuickPick('currentWindow')
+    ),
+    vscode.commands.registerCommand('projectSwitcher.quickOpenInNewWindow', () =>
+      openQuickPick('newWindow')
+    ),
+    vscode.commands.registerCommand('projectSwitcher.openFolderInNewWindow', openFolderInNewWindow),
+    vscode.commands.registerCommand('projectSwitcher.openEmptyNewWindow', openEmptyNewWindow),
+    vscode.commands.registerCommand('projectSwitcher.switchPrevious', async () => {
+      store.reloadFromAdapters();
+      const prev = store.getPreviousProject(getPrimaryWorkspaceRawUri());
+      if (!prev) {
+        void vscode.window.showInformationMessage(
+          vscode.l10n.t('No previous project found in history.')
+        );
+        return;
+      }
+      await switchInCurrentWindow(prev, store, focusStore, getConfig());
+    }),
+    vscode.commands.registerCommand('projectSwitcher.treeItemClick', async (node: TreeNode) => {
+      const project = extractProject(node);
+      if (!project) {
+        return;
+      }
+      await openWithConfiguredAction(project, store, getConfig(), homeDir, focusStore);
+    }),
+    vscode.commands.registerCommand('projectSwitcher.openInCurrentWindow', async (arg?: unknown) => {
+      const project = extractProject(arg) ?? (await pickProjectInteractive());
+      if (!project) {
+        return;
+      }
+      await switchInCurrentWindow(project, store, focusStore, getConfig());
+      refreshUI();
+    }),
+    vscode.commands.registerCommand('projectSwitcher.attachToWorkspace', async (arg?: unknown) => {
+      const project = extractProject(arg) ?? (await pickProjectInteractive());
+      if (!project) {
+        return;
+      }
+      const cfg = getConfig();
+      await attachToWorkspace(project, store, homeDir, cfg);
+      refreshUI();
+      if (cfg.autoFocusOnChange && treeView.visible) {
+        await revealProjectInTree(project.id, { focus: false, preferredLocation: 'current' });
+      }
+    }),
+    vscode.commands.registerCommand('projectSwitcher.detachFromWorkspace', async (arg?: unknown) => {
+      const project = extractProject(arg);
+      if (!project) {
+        return;
+      }
+      await detachFromWorkspace(project, homeDir);
+      refreshUI();
+    }),
+    vscode.commands.registerCommand('projectSwitcher.openInNewWindow', async (arg?: unknown) => {
+      const project = extractProject(arg) ?? (await pickProjectInteractive());
+      if (!project) {
+        return;
+      }
+      await openInNewWindow(project, store, focusStore, getConfig());
+    }),
+    vscode.commands.registerCommand('projectSwitcher.saveWorkspace', () =>
+      vscode.commands.executeCommand('workbench.action.saveWorkspaceAs')
+    ),
+    vscode.commands.registerCommand('projectSwitcher.addProject', () => addProjectFolder()),
+    vscode.commands.registerCommand('projectSwitcher.addProjectToGroup', async (arg?: unknown) => {
+      const group = extractGroup(arg);
+      await addProjectFolder({ groupId: group?.id });
+    }),
+    vscode.commands.registerCommand('projectSwitcher.addWorkspaceFile', addWorkspaceFile),
+    vscode.commands.registerCommand('projectSwitcher.saveCurrentProject', async () => {
+      const primary = getPrimaryWorkspaceRawUri();
+      if (!primary) {
+        void vscode.window.showInformationMessage(
+          vscode.l10n.t('No workspace or folder is currently open.')
+        );
+        return;
+      }
+      const saved = await store.saveProject(primary);
+      refreshUI();
+      if (getConfig().autoFocusOnChange) {
+        await revealProjectInTree(saved.id, { focus: true });
+      }
+      void vscode.window.showInformationMessage(
+        vscode.l10n.t('Saved current project "{0}".', saved.alias || saved.name)
+      );
+    }),
+    vscode.commands.registerCommand(
+      'projectSwitcher.togglePin',
+      async (arg?: unknown, selected?: unknown) => {
+        const projects = extractProjects(arg, selected);
+        if (projects.length === 0) {
+          return;
+        }
+        for (const project of projects) {
+          await store.setPinned(project.id, true, project);
+        }
+        refreshUI();
+        if (getConfig().autoFocusOnChange) {
+          await revealProjectInTree(projects[0].id, {
+            focus: false,
+            preferredLocation: 'pinned',
+          });
+        }
+      }
+    ),
+    vscode.commands.registerCommand(
+      'projectSwitcher.unpin',
+      async (arg?: unknown, selected?: unknown) => {
+        const projects = extractProjects(arg, selected);
+        if (projects.length === 0) {
+          return;
+        }
+        for (const project of projects) {
+          await store.setPinned(project.id, false, project);
+        }
+        refreshUI();
+      }
+    ),
+    vscode.commands.registerCommand('projectSwitcher.renameAlias', async (arg?: unknown) => {
+      const project = extractProject(arg);
+      if (!project) {
+        return;
+      }
+      const input = await vscode.window.showInputBox({
+        title: vscode.l10n.t('Project Alias'),
+        prompt: vscode.l10n.t('Enter project alias (leave empty to clear)'),
+        value: project.alias ?? project.name,
+      });
+      if (input === undefined) {
+        return;
+      }
+      await store.setAlias(project.id, input, project);
+      refreshUI();
+    }),
+    vscode.commands.registerCommand(
+      'projectSwitcher.moveToGroup',
+      async (arg?: unknown, selected?: unknown) => {
+        const projects = extractProjects(arg, selected);
+        if (projects.length === 0) {
+          return;
+        }
+        store.reloadFromAdapters();
+        const groups = store.getGroups();
+        const picks: Array<vscode.QuickPickItem & { groupId?: string; createNew?: boolean }> = [
+          { label: `$(close) ${vscode.l10n.t('No Group (Ungrouped)')}`, groupId: undefined },
+          ...groups.map((g) => ({
+            label: `$(folder-library) ${g.name}`,
+            groupId: g.id,
+          })),
+          { label: `$(add) ${vscode.l10n.t('Create New Group...')}`, createNew: true },
+        ];
+
+        const placeHolder =
+          projects.length === 1
+            ? vscode.l10n.t('Select target group for "{0}"', projects[0].displayName)
+            : vscode.l10n.t('Select target group for {0} projects', projects.length);
+
+        const selectedPick = await vscode.window.showQuickPick(picks, { placeHolder });
+        if (!selectedPick) {
+          return;
+        }
+
+        let targetGroupId = selectedPick.groupId;
+        if (selectedPick.createNew) {
+          const name = await vscode.window.showInputBox({
+            title: vscode.l10n.t('Group Name'),
+            prompt: vscode.l10n.t('Enter new group name'),
+            validateInput: (val) =>
+              val.trim() ? undefined : vscode.l10n.t('Group name cannot be empty.'),
+          });
+          if (!name) {
+            return;
+          }
+          const created = await store.createGroup(name);
+          targetGroupId = created.id;
+        }
+
+        for (const project of projects) {
+          await store.moveToGroup(project.id, targetGroupId, project);
+        }
+        refreshUI();
+        if (getConfig().autoFocusOnChange) {
+          await revealProjectInTree(projects[0].id, {
+            focus: false,
+            preferredLocation: targetGroupId ? 'group' : 'recent',
+          });
+        }
+      }
+    ),
+    vscode.commands.registerCommand(
+      'projectSwitcher.removeProject',
+      async (arg?: unknown, selected?: unknown) => {
+        const projects = extractProjects(arg, selected);
+        if (projects.length === 0) {
+          return;
+        }
+        for (const project of projects) {
+          await store.removeProject(project.id);
+        }
+        refreshUI();
+      }
+    ),
+    vscode.commands.registerCommand('projectSwitcher.createGroup', async () => {
+      const name = await vscode.window.showInputBox({
+        title: vscode.l10n.t('Group Name'),
+        prompt: vscode.l10n.t('Enter new group name'),
+        validateInput: (val) =>
+          val.trim() ? undefined : vscode.l10n.t('Group name cannot be empty.'),
+      });
+      if (!name) {
+        return;
+      }
+      const created = await store.createGroup(name);
+      refreshUI();
+      if (getConfig().autoFocusOnChange) {
+        await revealGroupInTree(created.id, true);
+      }
+    }),
+    vscode.commands.registerCommand('projectSwitcher.renameGroup', async (arg?: unknown) => {
+      const group = extractGroup(arg);
+      if (!group) {
+        return;
+      }
+      const name = await vscode.window.showInputBox({
+        title: vscode.l10n.t('Rename Group'),
+        prompt: vscode.l10n.t('Enter new group name'),
+        value: group.name,
+        validateInput: (val) =>
+          val.trim() ? undefined : vscode.l10n.t('Group name cannot be empty.'),
+      });
+      if (!name) {
+        return;
+      }
+      await store.renameGroup(group.id, name);
+      refreshUI();
+    }),
+    vscode.commands.registerCommand('projectSwitcher.moveGroupUp', async (arg?: unknown) => {
+      const group = extractGroup(arg);
+      if (!group) {
+        return;
+      }
+      if (await store.moveGroupByOffset(group.id, -1)) {
+        refreshUI();
+        if (getConfig().autoFocusOnChange) {
+          await revealGroupInTree(group.id, false);
+        }
+      }
+    }),
+    vscode.commands.registerCommand('projectSwitcher.moveGroupDown', async (arg?: unknown) => {
+      const group = extractGroup(arg);
+      if (!group) {
+        return;
+      }
+      if (await store.moveGroupByOffset(group.id, 1)) {
+        refreshUI();
+        if (getConfig().autoFocusOnChange) {
+          await revealGroupInTree(group.id, false);
+        }
+      }
+    }),
+    vscode.commands.registerCommand('projectSwitcher.deleteGroup', async (arg?: unknown) => {
+      const group = extractGroup(arg);
+      if (!group) {
+        return;
+      }
+      const deleteLabel = vscode.l10n.t('Delete');
+      const cancelLabel = vscode.l10n.t('Cancel');
+      const choice = await vscode.window.showWarningMessage(
+        vscode.l10n.t('Delete group "{0}"? Projects inside will be kept ungrouped.', group.name),
+        { modal: true },
+        deleteLabel,
+        cancelLabel
+      );
+      if (choice === deleteLabel) {
+        await store.deleteGroup(group.id);
+        refreshUI();
+      }
+    }),
+    vscode.commands.registerCommand('projectSwitcher.toggleViewMode', () => {
+      treeProvider.toggleViewMode();
+      updateTreeDescription();
+    }),
+    vscode.commands.registerCommand('projectSwitcher.refresh', () => {
+      store.reloadFromAdapters();
+      return runScan(true);
+    }),
+    vscode.commands.registerCommand('projectSwitcher.pruneMissing', async () => {
+      const removed = await store.pruneMissing(async (resolvedPath) => {
+        try {
+          await fs.access(resolvedPath);
+          return true;
+        } catch {
+          return false;
+        }
+      });
+      refreshUI();
+      if (removed === 0) {
+        void vscode.window.showInformationMessage(vscode.l10n.t('All project paths are valid.'));
+      } else {
+        void vscode.window.showInformationMessage(
+          vscode.l10n.t('Removed {0} missing project(s).', removed)
+        );
+      }
+    }),
+    vscode.commands.registerCommand('projectSwitcher.revealInOS', async (arg?: unknown) => {
+      const project = extractProject(arg);
+      if (!project) {
+        return;
+      }
+      if (project.kind === 'remote') {
+        void vscode.window.showInformationMessage(
+          vscode.l10n.t('Cannot reveal remote URI in local file explorer.')
+        );
+        return;
+      }
+      await vscode.commands.executeCommand(
+        'revealFileInOS',
+        vscode.Uri.file(project.resolvedPath)
+      );
+    }),
+    vscode.commands.registerCommand('projectSwitcher.copyPath', async (arg?: unknown) => {
+      const project = extractProject(arg);
+      if (!project) {
+        return;
+      }
+      await vscode.env.clipboard.writeText(project.resolvedPath);
+      void vscode.window.showInformationMessage(vscode.l10n.t('Copied path to clipboard.'));
+    }),
+    vscode.commands.registerCommand('projectSwitcher.openTerminal', (arg?: unknown) => {
+      const project = extractProject(arg);
+      if (!project) {
+        return;
+      }
+      if (project.kind === 'remote') {
+        void vscode.window.showInformationMessage(
+          vscode.l10n.t('Cannot open local terminal for remote project path directly.')
+        );
+        return;
+      }
+      const cwd =
+        project.kind === 'workspace'
+          ? vscode.Uri.joinPath(vscode.Uri.file(project.resolvedPath), '..').fsPath
+          : project.resolvedPath;
+      const terminal = vscode.window.createTerminal({ name: project.displayName, cwd });
+      terminal.show();
+    }),
+    vscode.commands.registerCommand('projectSwitcher.exportJson', async () => {
+      store.reloadFromAdapters();
+      const uri = await vscode.window.showSaveDialog({
+        title: vscode.l10n.t('Export Projects JSON'),
+        filters: { JSON: ['json'] },
+        defaultUri: vscode.Uri.file(`${homeDir}/project-switcher-export.json`),
+      });
+      if (!uri) {
+        return;
+      }
+      await vscode.workspace.fs.writeFile(uri, Buffer.from(store.exportJson(), 'utf8'));
+      void vscode.window.showInformationMessage(vscode.l10n.t('Exported project configuration.'));
+    }),
+    vscode.commands.registerCommand('projectSwitcher.importJson', async () => {
+      const uris = await vscode.window.showOpenDialog({
+        title: vscode.l10n.t('Import Projects JSON'),
+        canSelectFiles: true,
+        canSelectFolders: false,
+        canSelectMany: false,
+        filters: { JSON: ['json'] },
+      });
+      if (!uris || uris.length === 0) {
+        return;
+      }
+      const mergeLabel = vscode.l10n.t('Merge with existing');
+      const replaceLabel = vscode.l10n.t('Replace existing');
+      const modePick = await vscode.window.showQuickPick([mergeLabel, replaceLabel], {
+        placeHolder: vscode.l10n.t('How should the imported projects be applied?'),
+      });
+      if (!modePick) {
+        return;
+      }
+
+      try {
+        const bytes = await vscode.workspace.fs.readFile(uris[0]);
+        const summary = await store.importJson(
+          Buffer.from(bytes).toString('utf8'),
+          modePick === replaceLabel ? 'replace' : 'merge'
+        );
+        refreshUI();
+        void vscode.window.showInformationMessage(
+          vscode.l10n.t(
+            'Imported {0} group(s) and {1} project(s).',
+            summary.groupsAdded,
+            summary.projectsAdded
+          )
+        );
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        void vscode.window.showErrorMessage(vscode.l10n.t('Failed to import JSON: {0}', message));
+      }
+    })
+  );
+
+  // Initial population without blocking extension activation
+  void recordActivePrimary(true);
+  void runScan(false);
+}
+
+export function deactivate(): void {}

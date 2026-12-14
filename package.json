@@ -1,0 +1,592 @@
+{
+  "name": "project-switcher",
+  "displayName": "%ext.displayName%",
+  "description": "%ext.description%",
+  "version": "0.1.0",
+  "publisher": "local-dev",
+  "license": "MIT",
+  "l10n": "./l10n",
+  "main": "./dist/extension.js",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "keywords": [
+    "project",
+    "workspace",
+    "switcher",
+    "manager",
+    "idea"
+  ],
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "projectSwitcher",
+          "title": "%viewContainer.title%",
+          "icon": "resources/activity-icon.svg"
+        }
+      ]
+    },
+    "views": {
+      "projectSwitcher": [
+        {
+          "id": "projectSwitcher.projects",
+          "name": "%view.projects.name%"
+        }
+      ]
+    },
+    "viewsWelcome": [
+      {
+        "view": "projectSwitcher.projects",
+        "contents": "%viewWelcome.empty%"
+      }
+    ],
+    "commands": [
+      {
+        "command": "projectSwitcher.quickSwitch",
+        "title": "%cmd.quickSwitch.title%",
+        "category": "%ext.displayName%",
+        "icon": "$(arrow-swap)"
+      },
+      {
+        "command": "projectSwitcher.quickOpenInNewWindow",
+        "title": "%cmd.quickOpenInNewWindow.title%",
+        "category": "%ext.displayName%",
+        "icon": "$(empty-window)"
+      },
+      {
+        "command": "projectSwitcher.openFolderInNewWindow",
+        "title": "%cmd.openFolderInNewWindow.title%",
+        "category": "%ext.displayName%",
+        "icon": "$(folder-opened)"
+      },
+      {
+        "command": "projectSwitcher.openEmptyNewWindow",
+        "title": "%cmd.openEmptyNewWindow.title%",
+        "category": "%ext.displayName%",
+        "icon": "$(empty-window)"
+      },
+      {
+        "command": "projectSwitcher.switchPrevious",
+        "title": "%cmd.switchPrevious.title%",
+        "category": "%ext.displayName%",
+        "icon": "$(history)"
+      },
+      {
+        "command": "projectSwitcher.openInCurrentWindow",
+        "title": "%cmd.openInCurrentWindow.title%",
+        "category": "%ext.displayName%",
+        "icon": "$(window)"
+      },
+      {
+        "command": "projectSwitcher.attachToWorkspace",
+        "title": "%cmd.attachToWorkspace.title%",
+        "category": "%ext.displayName%",
+        "icon": "$(add)"
+      },
+      {
+        "command": "projectSwitcher.detachFromWorkspace",
+        "title": "%cmd.detachFromWorkspace.title%",
+        "category": "%ext.displayName%",
+        "icon": "$(remove)"
+      },
+      {
+        "command": "projectSwitcher.openInNewWindow",
+        "title": "%cmd.openInNewWindow.title%",
+        "category": "%ext.displayName%",
+        "icon": "$(empty-window)"
+      },
+      {
+        "command": "projectSwitcher.saveWorkspace",
+        "title": "%cmd.saveWorkspace.title%",
+        "category": "%ext.displayName%",
+        "icon": "$(save)"
+      },
+      {
+        "command": "projectSwitcher.addProject",
+        "title": "%cmd.addProject.title%",
+        "category": "%ext.displayName%",
+        "icon": "$(new-folder)"
+      },
+      {
+        "command": "projectSwitcher.addProjectToGroup",
+        "title": "%cmd.addProjectToGroup.title%",
+        "category": "%ext.displayName%",
+        "icon": "$(new-folder)"
+      },
+      {
+        "command": "projectSwitcher.addWorkspaceFile",
+        "title": "%cmd.addWorkspaceFile.title%",
+        "category": "%ext.displayName%",
+        "icon": "$(file-add)"
+      },
+      {
+        "command": "projectSwitcher.saveCurrentProject",
+        "title": "%cmd.saveCurrentProject.title%",
+        "category": "%ext.displayName%",
+        "icon": "$(bookmark)"
+      },
+      {
+        "command": "projectSwitcher.togglePin",
+        "title": "%cmd.togglePin.title%",
+        "category": "%ext.displayName%",
+        "icon": "$(pin)"
+      },
+      {
+        "command": "projectSwitcher.unpin",
+        "title": "%cmd.unpin.title%",
+        "category": "%ext.displayName%",
+        "icon": "$(pinned)"
+      },
+      {
+        "command": "projectSwitcher.renameAlias",
+        "title": "%cmd.renameAlias.title%",
+        "category": "%ext.displayName%",
+        "icon": "$(edit)"
+      },
+      {
+        "command": "projectSwitcher.moveToGroup",
+        "title": "%cmd.moveToGroup.title%",
+        "category": "%ext.displayName%",
+        "icon": "$(folder-library)"
+      },
+      {
+        "command": "projectSwitcher.removeProject",
+        "title": "%cmd.removeProject.title%",
+        "category": "%ext.displayName%",
+        "icon": "$(trash)"
+      },
+      {
+        "command": "projectSwitcher.createGroup",
+        "title": "%cmd.createGroup.title%",
+        "category": "%ext.displayName%",
+        "icon": "$(folder-library)"
+      },
+      {
+        "command": "projectSwitcher.renameGroup",
+        "title": "%cmd.renameGroup.title%",
+        "category": "%ext.displayName%",
+        "icon": "$(edit)"
+      },
+      {
+        "command": "projectSwitcher.moveGroupUp",
+        "title": "%cmd.moveGroupUp.title%",
+        "category": "%ext.displayName%",
+        "icon": "$(arrow-up)"
+      },
+      {
+        "command": "projectSwitcher.moveGroupDown",
+        "title": "%cmd.moveGroupDown.title%",
+        "category": "%ext.displayName%",
+        "icon": "$(arrow-down)"
+      },
+      {
+        "command": "projectSwitcher.deleteGroup",
+        "title": "%cmd.deleteGroup.title%",
+        "category": "%ext.displayName%",
+        "icon": "$(trash)"
+      },
+      {
+        "command": "projectSwitcher.toggleViewMode",
+        "title": "%cmd.toggleViewMode.title%",
+        "category": "%ext.displayName%",
+        "icon": "$(list-tree)"
+      },
+      {
+        "command": "projectSwitcher.refresh",
+        "title": "%cmd.refresh.title%",
+        "category": "%ext.displayName%",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "projectSwitcher.pruneMissing",
+        "title": "%cmd.pruneMissing.title%",
+        "category": "%ext.displayName%",
+        "icon": "$(clear-all)"
+      },
+      {
+        "command": "projectSwitcher.revealInOS",
+        "title": "%cmd.revealInOS.title%",
+        "category": "%ext.displayName%",
+        "icon": "$(folder-opened)"
+      },
+      {
+        "command": "projectSwitcher.copyPath",
+        "title": "%cmd.copyPath.title%",
+        "category": "%ext.displayName%",
+        "icon": "$(copy)"
+      },
+      {
+        "command": "projectSwitcher.openTerminal",
+        "title": "%cmd.openTerminal.title%",
+        "category": "%ext.displayName%",
+        "icon": "$(terminal)"
+      },
+      {
+        "command": "projectSwitcher.exportJson",
+        "title": "%cmd.exportJson.title%",
+        "category": "%ext.displayName%"
+      },
+      {
+        "command": "projectSwitcher.importJson",
+        "title": "%cmd.importJson.title%",
+        "category": "%ext.displayName%"
+      }
+    ],
+    "menus": {
+      "view/title": [
+        {
+          "command": "projectSwitcher.quickSwitch",
+          "when": "view == projectSwitcher.projects",
+          "group": "navigation@1"
+        },
+        {
+          "command": "projectSwitcher.quickOpenInNewWindow",
+          "when": "view == projectSwitcher.projects",
+          "group": "navigation@2"
+        },
+        {
+          "command": "projectSwitcher.addProject",
+          "when": "view == projectSwitcher.projects",
+          "group": "navigation@3"
+        },
+        {
+          "command": "projectSwitcher.toggleViewMode",
+          "when": "view == projectSwitcher.projects",
+          "group": "navigation@4"
+        },
+        {
+          "command": "projectSwitcher.refresh",
+          "when": "view == projectSwitcher.projects",
+          "group": "navigation@5"
+        },
+        {
+          "command": "projectSwitcher.createGroup",
+          "when": "view == projectSwitcher.projects",
+          "group": "1_manage@1"
+        },
+        {
+          "command": "projectSwitcher.addWorkspaceFile",
+          "when": "view == projectSwitcher.projects",
+          "group": "1_manage@2"
+        },
+        {
+          "command": "projectSwitcher.saveCurrentProject",
+          "when": "view == projectSwitcher.projects",
+          "group": "1_manage@3"
+        },
+        {
+          "command": "projectSwitcher.openFolderInNewWindow",
+          "when": "view == projectSwitcher.projects",
+          "group": "1_manage@4"
+        },
+        {
+          "command": "projectSwitcher.openEmptyNewWindow",
+          "when": "view == projectSwitcher.projects",
+          "group": "1_manage@5"
+        },
+        {
+          "command": "projectSwitcher.pruneMissing",
+          "when": "view == projectSwitcher.projects",
+          "group": "2_data@1"
+        },
+        {
+          "command": "projectSwitcher.exportJson",
+          "when": "view == projectSwitcher.projects",
+          "group": "2_data@2"
+        },
+        {
+          "command": "projectSwitcher.importJson",
+          "when": "view == projectSwitcher.projects",
+          "group": "2_data@3"
+        }
+      ],
+      "view/item/context": [
+        {
+          "command": "projectSwitcher.openInCurrentWindow",
+          "when": "view == projectSwitcher.projects && viewItem =~ /^project:attachable:/ && config.projectSwitcher.treeClickAction != switch",
+          "group": "inline@1"
+        },
+        {
+          "command": "projectSwitcher.openInNewWindow",
+          "when": "view == projectSwitcher.projects && viewItem =~ /^project:/ && (config.projectSwitcher.treeClickAction != newWindow || viewItem =~ /^project:active:/)",
+          "group": "inline@2"
+        },
+        {
+          "command": "projectSwitcher.attachToWorkspace",
+          "when": "view == projectSwitcher.projects && viewItem =~ /^project:attachable:/",
+          "group": "inline@3"
+        },
+        {
+          "command": "projectSwitcher.togglePin",
+          "when": "view == projectSwitcher.projects && viewItem =~ /^project:[^:]+:unpinned/",
+          "group": "inline@4"
+        },
+        {
+          "command": "projectSwitcher.unpin",
+          "when": "view == projectSwitcher.projects && viewItem =~ /^project:[^:]+:pinned/",
+          "group": "inline@4"
+        },
+        {
+          "command": "projectSwitcher.openInCurrentWindow",
+          "when": "view == projectSwitcher.projects && viewItem == attachedProject",
+          "group": "inline@1"
+        },
+        {
+          "command": "projectSwitcher.openInNewWindow",
+          "when": "view == projectSwitcher.projects && viewItem == attachedProject",
+          "group": "inline@2"
+        },
+        {
+          "command": "projectSwitcher.detachFromWorkspace",
+          "when": "view == projectSwitcher.projects && viewItem == attachedProject",
+          "group": "inline@3"
+        },
+        {
+          "command": "projectSwitcher.saveWorkspace",
+          "when": "view == projectSwitcher.projects && viewItem == section:current:multiroot",
+          "group": "inline@1"
+        },
+        {
+          "command": "projectSwitcher.addProjectToGroup",
+          "when": "view == projectSwitcher.projects && viewItem == group",
+          "group": "inline@1"
+        },
+        {
+          "command": "projectSwitcher.renameGroup",
+          "when": "view == projectSwitcher.projects && viewItem == group",
+          "group": "inline@2"
+        },
+        {
+          "command": "projectSwitcher.deleteGroup",
+          "when": "view == projectSwitcher.projects && viewItem == group",
+          "group": "inline@3"
+        },
+        {
+          "command": "projectSwitcher.openInCurrentWindow",
+          "when": "view == projectSwitcher.projects && (viewItem =~ /^project:/ || viewItem == attachedProject)",
+          "group": "1_open@1"
+        },
+        {
+          "command": "projectSwitcher.attachToWorkspace",
+          "when": "view == projectSwitcher.projects && viewItem =~ /^project:attachable:/",
+          "group": "1_open@2"
+        },
+        {
+          "command": "projectSwitcher.detachFromWorkspace",
+          "when": "view == projectSwitcher.projects && viewItem == attachedProject",
+          "group": "1_open@2"
+        },
+        {
+          "command": "projectSwitcher.openInNewWindow",
+          "when": "view == projectSwitcher.projects && (viewItem =~ /^project:/ || viewItem == attachedProject)",
+          "group": "1_open@3"
+        },
+        {
+          "command": "projectSwitcher.togglePin",
+          "when": "view == projectSwitcher.projects && viewItem =~ /^project:[^:]+:unpinned/",
+          "group": "2_organize@1"
+        },
+        {
+          "command": "projectSwitcher.unpin",
+          "when": "view == projectSwitcher.projects && viewItem =~ /^project:[^:]+:pinned/",
+          "group": "2_organize@1"
+        },
+        {
+          "command": "projectSwitcher.moveToGroup",
+          "when": "view == projectSwitcher.projects && viewItem =~ /^project:/",
+          "group": "2_organize@2"
+        },
+        {
+          "command": "projectSwitcher.renameAlias",
+          "when": "view == projectSwitcher.projects && (viewItem =~ /^project:/ || viewItem == attachedProject)",
+          "group": "2_organize@3"
+        },
+        {
+          "command": "projectSwitcher.revealInOS",
+          "when": "view == projectSwitcher.projects && (viewItem =~ /^project:/ || viewItem == attachedProject)",
+          "group": "3_system@1"
+        },
+        {
+          "command": "projectSwitcher.openTerminal",
+          "when": "view == projectSwitcher.projects && (viewItem =~ /^project:/ || viewItem == attachedProject)",
+          "group": "3_system@2"
+        },
+        {
+          "command": "projectSwitcher.copyPath",
+          "when": "view == projectSwitcher.projects && (viewItem =~ /^project:/ || viewItem == attachedProject)",
+          "group": "3_system@3"
+        },
+        {
+          "command": "projectSwitcher.removeProject",
+          "when": "view == projectSwitcher.projects && viewItem =~ /^project:/",
+          "group": "9_remove@1"
+        },
+        {
+          "command": "projectSwitcher.addProjectToGroup",
+          "when": "view == projectSwitcher.projects && viewItem == group",
+          "group": "1_group@1"
+        },
+        {
+          "command": "projectSwitcher.renameGroup",
+          "when": "view == projectSwitcher.projects && viewItem == group",
+          "group": "1_group@2"
+        },
+        {
+          "command": "projectSwitcher.moveGroupUp",
+          "when": "view == projectSwitcher.projects && viewItem == group",
+          "group": "1_group@3"
+        },
+        {
+          "command": "projectSwitcher.moveGroupDown",
+          "when": "view == projectSwitcher.projects && viewItem == group",
+          "group": "1_group@4"
+        },
+        {
+          "command": "projectSwitcher.deleteGroup",
+          "when": "view == projectSwitcher.projects && viewItem == group",
+          "group": "1_group@5"
+        }
+      ]
+    },
+    "keybindings": [
+      {
+        "command": "projectSwitcher.quickSwitch",
+        "key": "ctrl+alt+p",
+        "mac": "cmd+alt+p"
+      },
+      {
+        "command": "projectSwitcher.quickOpenInNewWindow",
+        "key": "ctrl+shift+alt+p",
+        "mac": "cmd+shift+alt+p"
+      },
+      {
+        "command": "projectSwitcher.switchPrevious",
+        "key": "ctrl+alt+o",
+        "mac": "cmd+alt+o"
+      }
+    ],
+    "configuration": {
+      "title": "%ext.displayName%",
+      "properties": {
+        "projectSwitcher.scanRoots": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "description": "%cfg.scanRoots.desc%"
+        },
+        "projectSwitcher.scanDepth": {
+          "type": "integer",
+          "default": 2,
+          "minimum": 1,
+          "maximum": 5,
+          "description": "%cfg.scanDepth.desc%"
+        },
+        "projectSwitcher.scanIgnore": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [
+            "node_modules",
+            ".git",
+            "dist",
+            "build",
+            "out",
+            ".next",
+            "target",
+            "vendor",
+            ".venv",
+            "__pycache__"
+          ],
+          "description": "%cfg.scanIgnore.desc%"
+        },
+        "projectSwitcher.scanMarkers": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [
+            ".git",
+            "package.json",
+            "Cargo.toml",
+            "go.mod",
+            "pyproject.toml",
+            "pom.xml",
+            "build.gradle",
+            "Makefile"
+          ],
+          "description": "%cfg.scanMarkers.desc%"
+        },
+        "projectSwitcher.treeClickAction": {
+          "type": "string",
+          "enum": [
+            "prompt",
+            "switch",
+            "newWindow",
+            "none"
+          ],
+          "default": "prompt",
+          "enumDescriptions": [
+            "%cfg.treeClickAction.prompt%",
+            "%cfg.treeClickAction.switch%",
+            "%cfg.treeClickAction.newWindow%",
+            "%cfg.treeClickAction.none%"
+          ],
+          "description": "%cfg.treeClickAction.desc%"
+        },
+        "projectSwitcher.autoFocusOnChange": {
+          "type": "boolean",
+          "default": true,
+          "description": "%cfg.autoFocusOnChange.desc%"
+        },
+        "projectSwitcher.showGitBranch": {
+          "type": "boolean",
+          "default": true,
+          "description": "%cfg.showGitBranch.desc%"
+        },
+        "projectSwitcher.showStatusBar": {
+          "type": "boolean",
+          "default": true,
+          "description": "%cfg.showStatusBar.desc%"
+        },
+        "projectSwitcher.showNewWindowStatusBar": {
+          "type": "boolean",
+          "default": true,
+          "description": "%cfg.showNewWindowStatusBar.desc%"
+        },
+        "projectSwitcher.maxRecentItems": {
+          "type": "integer",
+          "default": 30,
+          "minimum": 5,
+          "maximum": 100,
+          "description": "%cfg.maxRecentItems.desc%"
+        }
+      }
+    }
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "build": "node esbuild.mjs",
+    "watch": "node esbuild.mjs --watch",
+    "test": "node --import tsx --test test/*.test.ts",
+    "package": "npm run build && npx vsce package --no-dependencies --allow-missing-repository"
+  },
+  "dependencies": {},
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "@types/vscode": "^1.85.0",
+    "@vscode/vsce": "^3.3.0",
+    "esbuild": "^0.25.0",
+    "tsx": "^4.19.0",
+    "typescript": "^5.7.0"
+  }
+}
