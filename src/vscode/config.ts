@@ -45,7 +45,7 @@ export function getConfig(): ProjectSwitcherConfig {
     switcherStyle: cfg.get<string>('switcherStyle', 'quickPick') === 'panel' ? 'panel' : 'quickPick',
     showGitBranch: cfg.get<boolean>('showGitBranch', true),
     showStatusBar: cfg.get<boolean>('showStatusBar', true),
-    showNewWindowStatusBar: cfg.get<boolean>('showNewWindowStatusBar', true),
+    showNewWindowStatusBar: cfg.get<boolean>('showNewWindowStatusBar', false),
     autoFocusOnChange: cfg.get<boolean>('autoFocusOnChange', true),
     maxRecentItems: cfg.get<number>('maxRecentItems', 30),
   };

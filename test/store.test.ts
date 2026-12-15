@@ -49,6 +49,7 @@ describe('ProjectStore', () => {
 
     await store.recordOpened('/Users/alice/Projects/p-pinned', 100);
     await store.recordOpened('/Users/alice/Projects/p-grouped', 200);
+    await store.recordOpened('/Users/alice/Projects/p-recent-other', 250);
     await store.recordOpened('/Users/alice/Projects/p-recent', 300);
 
     const group = await store.createGroup('Work');
@@ -73,7 +74,7 @@ describe('ProjectStore', () => {
     assert.deepEqual(snap.pinned.map((p) => p.displayName), ['p-pinned']);
     assert.equal(snap.groups.length, 1);
     assert.deepEqual(snap.groups[0].projects.map((p) => p.displayName), ['Core API']);
-    assert.deepEqual(snap.recent.map((p) => p.displayName), ['p-recent']);
+    assert.deepEqual(snap.recent.map((p) => p.displayName), ['p-recent-other']);
     assert.deepEqual(snap.discovered.map((p) => p.displayName), ['p-disc']);
   });
 

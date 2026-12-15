@@ -355,3 +355,41 @@ it('displays Cmd+Alt+N / Ctrl+Alt+N instead of 4-key Shift+Alt+P in status bar t
   assert.ok(md.text.includes(expectedShortcut));
   assert.equal(md.text.includes('Shift+Alt+P'), false);
 });
+
+it('shows only the primary status bar item when showNewWindowStatusBar is false', async (t) => {
+  const mainShow = t.mock.fn();
+  const mainHide = t.mock.fn();
+  const newWindowShow = t.mock.fn();
+  const newWindowHide = t.mock.fn();
+  const mainItem = { text: '', tooltip: undefined as unknown, show: mainShow, hide: mainHide };
+  const newWindowItem = { tooltip: '', show: newWindowShow, hide: newWindowHide };
+  let calls = 0;
+  const { store, git, config, ProjectStatusBar } = setup({
+    createStatusBarItem: () => (calls++ === 0 ? mainItem : newWindowItem),
+  });
+  config.showGitBranch = false;
+  config.showNewWindowStatusBar = false;
+  const bar = new ProjectStatusBar(store, git, () => config);
+  await bar.update();
+  assert.equal(mainShow.mock.callCount(), 1);
+  assert.equal(newWindowHide.mock.callCount(), 1);
+  assert.equal(newWindowShow.mock.callCount(), 0);
+});
+
+it('renders current project only under Current & Attached and not again under Recent in QuickPick', async () => {
+  const picker = createMockPicker();
+  const { store, git, config, showProjectQuickPick } = setup(
+    { createQuickPick: () => picker },
+    { workspaceFolders: [{ uri: makeMockUri('file:///current') }] }
+  );
+  config.showGitBranch = false;
+  await store.recordOpened('/other', 100);
+  await store.recordOpened('/current', 200);
+
+  await showProjectQuickPick(store, git, config, '/home', {} as QuickPickCallbacks);
+  const projectItems = picker.items.filter((item) => Boolean(item.project));
+  assert.deepEqual(
+    Array.from(projectItems, (item) => item.project?.name),
+    ['current', 'other']
+  );
+});

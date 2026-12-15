@@ -487,6 +487,7 @@ export function buildPanelState(
   );
   const projectIds = new Set(projects.map((p) => p.id));
 
+  const currentIds = new Set(snapshot.current.map((p) => p.id));
   const sections: PanelSection[] = [];
   if (snapshot.current.length > 0) {
     sections.push({
@@ -515,12 +516,13 @@ export function buildPanelState(
       });
     }
   }
-  if (snapshot.recent.length > 0) {
+  const recentProjects = snapshot.recent.filter((p) => !currentIds.has(p.id));
+  if (recentProjects.length > 0) {
     sections.push({
       id: 'section:recent',
       kind: 'recent',
       label: sectionLabels.recent,
-      projectIds: snapshot.recent.map((p) => p.id),
+      projectIds: recentProjects.map((p) => p.id),
     });
   }
   if (snapshot.discovered.length > 0) {

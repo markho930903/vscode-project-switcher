@@ -220,6 +220,47 @@ describe('switcherModel', () => {
     assert.equal(state.projects.find((p) => p.id === 'p-curr')?.branch, 'main');
   });
 
+  it('omits current projects from section:recent even if present in snapshot.recent', () => {
+    const curr = makeResolved({ id: 'p-curr', name: 'curr', isCurrent: true, lastOpenedAt: 2000 });
+    const other = makeResolved({ id: 'p-other', name: 'other', lastOpenedAt: 1000 });
+
+    const withOther = buildPanelState(
+      {
+        current: [curr],
+        pinned: [],
+        groups: [],
+        recent: [curr, other],
+        discovered: [],
+        allFlatRecent: [curr, other],
+      },
+      [],
+      new Map(),
+      { current: 'Current', pinned: 'Pinned', recent: 'Recent', discovered: 'Discovered' },
+      { mode: 'currentWindow', platform: 'darwin', showGitBranch: false }
+    );
+    const recentSec = withOther.sections.find((s) => s.id === 'section:recent');
+    assert.deepEqual(recentSec?.projectIds, ['p-other']);
+
+    const onlyCurrent = buildPanelState(
+      {
+        current: [curr],
+        pinned: [],
+        groups: [],
+        recent: [curr],
+        discovered: [],
+        allFlatRecent: [curr],
+      },
+      [],
+      new Map(),
+      { current: 'Current', pinned: 'Pinned', recent: 'Recent', discovered: 'Discovered' },
+      { mode: 'currentWindow', platform: 'darwin', showGitBranch: false }
+    );
+    assert.equal(
+      onlyCurrent.sections.some((s) => s.id === 'section:recent'),
+      false
+    );
+  });
+
   it('formats relative time tokens across justNow, minutes, hours, and days', () => {
     const now = 1_700_000_000_000;
     assert.equal(getRelativeTimeToken(undefined, now), undefined);

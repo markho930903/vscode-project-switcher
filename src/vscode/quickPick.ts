@@ -458,6 +458,7 @@ export async function showProjectQuickPick(
     }
 
     if (activeScope === 'all') {
+      const currentIds = new Set(snapshot.current.map((p) => p.id));
       const allSections: Array<{ label: string; projects: ResolvedProject[]; showGroupName: boolean }> = [];
       if (snapshot.current.length > 0) {
         allSections.push({
@@ -478,10 +479,11 @@ export async function showProjectQuickPick(
           allSections.push({ label: group.name, projects, showGroupName: false });
         }
       }
-      if (snapshot.recent.length > 0) {
+      const recentProjects = snapshot.recent.filter((p) => !currentIds.has(p.id));
+      if (recentProjects.length > 0) {
         allSections.push({
           label: vscode.l10n.t('Recent'),
-          projects: snapshot.recent,
+          projects: recentProjects,
           showGroupName: false,
         });
       }

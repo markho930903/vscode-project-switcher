@@ -3,7 +3,7 @@
   "displayName": "%ext.displayName%",
   "description": "%ext.description%",
   "icon": "resources/marketplace-icon.png",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "publisher": "hjl0903",
   "license": "MIT",
   "repository": {
@@ -34,10 +34,7 @@
         "command": "projectSwitcher.showOverlay",
         "title": "%cmd.showOverlay.title%",
         "category": "%ext.displayName%",
-        "icon": {
-          "light": "resources/deck-light.svg",
-          "dark": "resources/deck-dark.svg"
-        }
+        "icon": "$(multiple-windows)"
       },
       {
         "command": "projectSwitcher.quickSwitch",
@@ -258,6 +255,15 @@
       "editor/title": [
         {
           "command": "projectSwitcher.showOverlay",
+          "alt": "projectSwitcher.quickOpenInNewWindow",
+          "group": "navigation@1"
+        }
+      ],
+      "view/title": [
+        {
+          "command": "projectSwitcher.showOverlay",
+          "alt": "projectSwitcher.quickOpenInNewWindow",
+          "when": "view == workbench.explorer.fileView || view == workbench.explorer.emptyView",
           "group": "navigation@1"
         }
       ]
@@ -375,7 +381,7 @@
         },
         "projectSwitcher.showNewWindowStatusBar": {
           "type": "boolean",
-          "default": true,
+          "default": false,
           "description": "%cfg.showNewWindowStatusBar.desc%"
         },
         "projectSwitcher.maxRecentItems": {

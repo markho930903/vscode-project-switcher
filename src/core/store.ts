@@ -593,7 +593,9 @@ export class ProjectStore {
         bucket.push(project);
         buckets.set(project.groupId, bucket);
       } else if (project.lastOpenedAt !== undefined || project.saved) {
-        recent.push(project);
+        if (!activeById.has(project.id)) {
+          recent.push(project);
+        }
       } else {
         discovered.push(project);
       }

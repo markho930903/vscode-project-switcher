@@ -13,8 +13,23 @@ exports.run = async () => {
   }
   assert.equal(manifest.contributes.viewsContainers, undefined);
   assert.equal(manifest.contributes.views, undefined);
+  const showOverlayCmd = manifest.contributes.commands.find(
+    (c) => c.command === 'projectSwitcher.showOverlay'
+  );
+  assert.equal(showOverlayCmd?.icon, '$(multiple-windows)');
   const [action] = manifest.contributes.menus['editor/title'];
   assert.match(action.group, /^navigation/);
+  assert.equal(action.alt, 'projectSwitcher.quickOpenInNewWindow');
+  const [explorerAction] = manifest.contributes.menus['view/title'];
+  assert.equal(explorerAction.command, 'projectSwitcher.showOverlay');
+  assert.equal(explorerAction.alt, 'projectSwitcher.quickOpenInNewWindow');
+  assert.match(explorerAction.group, /^navigation/);
+  assert.ok(explorerAction.when.includes('workbench.explorer.fileView'));
+  assert.ok(explorerAction.when.includes('workbench.explorer.emptyView'));
+  assert.equal(
+    manifest.contributes.configuration.properties['projectSwitcher.showNewWindowStatusBar'].default,
+    false
+  );
   await vscode.commands.executeCommand(action.command);
   await vscode.commands.executeCommand('workbench.action.closeQuickOpen');
   await vscode.commands.executeCommand('projectSwitcher.refresh');
