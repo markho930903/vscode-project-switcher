@@ -187,6 +187,32 @@ async function resolveFoldersFromWorkspaceFile(
   }
 }
 
+export async function resolveWorkspacePrimaryLocalFolder(
+  workspaceFilePath: string
+): Promise<string | undefined> {
+  const folders = await resolveFoldersFromWorkspaceFile(workspaceFilePath);
+  const firstLocal = folders.find((f) => f.uri.scheme === 'file');
+  return firstLocal ? (firstLocal.uri.fsPath ?? firstLocal.uri.path) : undefined;
+}
+
+export async function resolveProjectGitDir(
+  project: Pick<ResolvedProject, 'kind' | 'resolvedPath' | 'isCurrent'>
+): Promise<string | undefined> {
+  if (project.kind === 'folder') {
+    return project.resolvedPath;
+  }
+  if (project.kind === 'workspace') {
+    if (project.isCurrent) {
+      const firstLocal = vscode.workspace.workspaceFolders?.find((f) => f.uri.scheme === 'file');
+      if (firstLocal) {
+        return firstLocal.uri.fsPath ?? firstLocal.uri.path;
+      }
+    }
+    return resolveWorkspacePrimaryLocalFolder(project.resolvedPath);
+  }
+  return undefined;
+}
+
 export async function attachToWorkspace(
   project: ResolvedProject,
   store: ProjectStore,

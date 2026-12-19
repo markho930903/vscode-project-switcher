@@ -2,7 +2,12 @@ import * as vscode from 'vscode';
 import type { FocusIntentStore } from '../core/focus.js';
 import type { GitBranchCache } from '../core/git.js';
 import type { ProjectStore } from '../core/store.js';
-import { getRelativeTimeToken, type SwitcherScope } from '../core/switcherModel.js';
+import {
+  collectSnapshotProjects,
+  getRelativeTimeToken,
+  matchesScope,
+  type SwitcherScope,
+} from '../core/switcherModel.js';
 import type { ProjectSnapshot, ResolvedProject } from '../core/types.js';
 import type { ProjectSwitcherConfig } from './config.js';
 import {
@@ -12,6 +17,7 @@ import {
   getPrimaryWorkspaceRawUri,
   openEmptyNewWindow,
   openInNewWindow,
+  resolveProjectGitDir,
   switchInCurrentWindow,
 } from './switcher.js';
 
@@ -101,6 +107,7 @@ type QuickActionKind =
   | 'openScopes'
   | 'resetScope'
   | 'openFullPanel'
+  | 'manageScanRoots'
   | 'openFolderNewWindow'
   | 'addProject'
   | 'openEmptyNewWindow'
@@ -142,6 +149,7 @@ export interface QuickPickCallbacks {
   onOpenTerminal: (project: ResolvedProject) => Promise<void>;
   onCopyPath: (project: ResolvedProject) => Promise<void>;
   onCreateGroup: () => Promise<void>;
+  onManageScanRoots: () => Promise<void>;
 }
 
 export interface QuickPickOptions {
@@ -182,43 +190,6 @@ function formatRelativeTime(timestamp: number | undefined): string | undefined {
     return vscode.l10n.t('{0}h ago', token.value);
   }
   return vscode.l10n.t('{0}d ago', token.value);
-}
-
-function collectAllProjects(snapshot: ProjectSnapshot): ResolvedProject[] {
-  const seen = new Set<string>();
-  const all: ResolvedProject[] = [];
-  for (const project of [...snapshot.current, ...snapshot.allFlatRecent]) {
-    if (!seen.has(project.id)) {
-      seen.add(project.id);
-      all.push(project);
-    }
-  }
-  return all;
-}
-
-function matchesProjectScope(project: ResolvedProject, scope: SwitcherScope): boolean {
-  if (scope === 'all') {
-    return true;
-  }
-  if (scope === 'current') {
-    return project.isCurrent || project.isAttached;
-  }
-  if (scope === 'pinned') {
-    return project.pinned;
-  }
-  if (scope === 'recent') {
-    return project.lastOpenedAt !== undefined || project.source === 'saved';
-  }
-  if (scope === 'discovered') {
-    return project.source === 'discovered';
-  }
-  if (scope === 'ungrouped') {
-    return !project.groupId;
-  }
-  if (scope.startsWith('group:')) {
-    return project.groupId === scope.slice('group:'.length);
-  }
-  return true;
 }
 
 function getScopeLabel(scope: SwitcherScope, store: ProjectStore): string {
@@ -296,12 +267,15 @@ export async function showProjectQuickPick(
     tooltip: vscode.l10n.t('Refresh Projects'),
   };
 
+  const branchByProjectId = new Map<string, string>();
+  const resolvedGitDirByProjectId = new Map<string, string>();
+
   const resolveProjectById = (projectId: string | undefined): ResolvedProject | undefined => {
     if (!projectId) {
       return undefined;
     }
     const snapshot = store.getSnapshot(getActiveWorkspaceEntries());
-    return collectAllProjects(snapshot).find((p) => p.id === projectId);
+    return collectSnapshotProjects(snapshot).find((p) => p.id === projectId);
   };
 
   const updateProjectsHeader = (hasProjects: boolean) => {
@@ -354,13 +328,22 @@ export async function showProjectQuickPick(
   const buildProjectRow = (
     project: ResolvedProject,
     showGroupName: boolean,
-    uncachedFolders: Map<string, string>
+    uncachedProjects: Map<string, ResolvedProject>
   ): ProjectQuickPickItem => {
     let branch: string | undefined;
-    if (config.showGitBranch && project.kind === 'folder') {
-      branch = gitCache.peekBranch(project.resolvedPath);
-      if (!gitCache.hasFresh(project.resolvedPath)) {
-        uncachedFolders.set(project.id, project.resolvedPath);
+    if (config.showGitBranch && (project.kind === 'folder' || project.kind === 'workspace')) {
+      const gitDir =
+        project.kind === 'folder'
+          ? project.resolvedPath
+          : resolvedGitDirByProjectId.get(project.id);
+      if (gitDir) {
+        branch = gitCache.peekBranch(gitDir) ?? branchByProjectId.get(project.id);
+        if (!gitCache.hasFresh(gitDir)) {
+          uncachedProjects.set(project.id, project);
+        }
+      } else {
+        branch = branchByProjectId.get(project.id);
+        uncachedProjects.set(project.id, project);
       }
     }
 
@@ -448,7 +431,7 @@ export async function showProjectQuickPick(
 
   const buildItemsSync = (snapshot: ProjectSnapshot) => {
     const items: ProjectQuickPickItem[] = [];
-    const uncachedFolders = new Map<string, string>();
+    const uncachedProjects = new Map<string, ResolvedProject>();
 
     if (activeScope.startsWith('group:')) {
       const groupId = activeScope.slice('group:'.length);
@@ -501,12 +484,12 @@ export async function showProjectQuickPick(
           kind: vscode.QuickPickItemKind.Separator,
         });
         for (const project of section.projects) {
-          items.push(buildProjectRow(project, section.showGroupName, uncachedFolders));
+          items.push(buildProjectRow(project, section.showGroupName, uncachedProjects));
         }
       }
     } else {
-      const filtered = collectAllProjects(snapshot).filter((project) =>
-        matchesProjectScope(project, activeScope)
+      const filtered = collectSnapshotProjects(snapshot).filter((project) =>
+        matchesScope(project, activeScope)
       );
       items.push({
         label: getScopeLabel(activeScope, store),
@@ -516,7 +499,7 @@ export async function showProjectQuickPick(
       if (filtered.length > 0) {
         for (const project of filtered) {
           items.push(
-            buildProjectRow(project, !activeScope.startsWith('group:'), uncachedFolders)
+            buildProjectRow(project, !activeScope.startsWith('group:'), uncachedProjects)
           );
         }
       } else {
@@ -547,6 +530,11 @@ export async function showProjectQuickPick(
         quickAction: 'openFullPanel',
       },
       {
+        label: `$(search) ${vscode.l10n.t('Manage Scan Folders...')}`,
+        description: vscode.l10n.t('Add or remove directories for automatic project discovery'),
+        quickAction: 'manageScanRoots',
+      },
+      {
         label: `$(empty-window) ${vscode.l10n.t('Open Folder in New Window...')}`,
         description: vscode.l10n.t('Browse and open any folder in a new window'),
         quickAction: 'openFolderNewWindow',
@@ -563,7 +551,7 @@ export async function showProjectQuickPick(
       }
     );
 
-    return { items, uncachedFolders };
+    return { items, uncachedProjects };
   };
 
   const applyActiveFocus = (
@@ -598,29 +586,29 @@ export async function showProjectQuickPick(
     qp.activeItems = [firstOther ?? projectItems[0]];
   };
 
-  const renderProjectsSync = (preferredFocusId?: string, reveal = false): Map<string, string> => {
+  const renderProjectsSync = (preferredFocusId?: string, reveal = false): Map<string, ResolvedProject> => {
     view = 'projects';
     const activeId = preferredFocusId ?? qp.activeItems[0]?.project?.id;
     const snapshot = store.getSnapshot(getActiveWorkspaceEntries());
     if (reveal && preferredFocusId && activeScope !== 'all') {
       const target = snapshot.allFlatRecent.find((p) => p.id === preferredFocusId);
-      if (target && !matchesProjectScope(target, activeScope)) {
+      if (target && !matchesScope(target, activeScope)) {
         activeScope = 'all';
       }
     }
-    const { items, uncachedFolders } = buildItemsSync(snapshot);
+    const { items, uncachedProjects } = buildItemsSync(snapshot);
     const hasProjects = items.some((item) => Boolean(item.project));
     updateProjectsHeader(hasProjects);
     qp.items = items;
     applyActiveFocus(items, snapshot, activeId);
-    return uncachedFolders;
+    return uncachedProjects;
   };
 
   const renderScopesSync = () => {
     view = 'scopes';
     store.reloadFromAdapters();
     const snapshot = store.getSnapshot(getActiveWorkspaceEntries());
-    const allProjects = collectAllProjects(snapshot);
+    const allProjects = collectSnapshotProjects(snapshot);
     const groupCounts = new Map<string, number>();
     for (const project of allProjects) {
       if (project.groupId) {
@@ -629,7 +617,7 @@ export async function showProjectQuickPick(
     }
 
     const scopeCount = (scope: SwitcherScope): number =>
-      allProjects.filter((p) => matchesProjectScope(p, scope)).length;
+      allProjects.filter((p) => matchesScope(p, scope)).length;
 
     const makeScopeItem = (
       scope: SwitcherScope,
@@ -785,17 +773,34 @@ export async function showProjectQuickPick(
     qp.items = items;
   };
 
-  const resolveBranchesInBackground = async (uncachedFolders: Map<string, string>) => {
-    if (uncachedFolders.size === 0 || !config.showGitBranch) {
+  const resolveBranchesInBackground = async (uncachedProjects: Map<string, ResolvedProject>) => {
+    if (uncachedProjects.size === 0 || !config.showGitBranch) {
       return;
     }
-    const results = await Promise.all(
-      Array.from(uncachedFolders.values()).map((dirPath) => gitCache.getBranch(dirPath))
+    let changed = false;
+    await Promise.all(
+      Array.from(uncachedProjects.entries()).map(async ([projectId, project]) => {
+        const gitDir =
+          project.kind === 'folder'
+            ? project.resolvedPath
+            : await resolveProjectGitDir(project);
+        if (!gitDir) {
+          return;
+        }
+        resolvedGitDirByProjectId.set(projectId, gitDir);
+        const branch = await gitCache.getBranch(gitDir);
+        if (branch && branchByProjectId.get(projectId) !== branch) {
+          branchByProjectId.set(projectId, branch);
+          changed = true;
+        } else if (!branch && branchByProjectId.delete(projectId)) {
+          changed = true;
+        }
+      })
     );
     if (disposed || view !== 'projects') {
       return;
     }
-    if (results.some((branch) => Boolean(branch))) {
+    if (changed) {
       renderProjectsSync();
     }
   };
@@ -846,6 +851,8 @@ export async function showProjectQuickPick(
     } else if (tagged.action === 'refresh') {
       qp.busy = true;
       try {
+        branchByProjectId.clear();
+        resolvedGitDirByProjectId.clear();
         await callbacks.onRefresh();
         if (!disposed && view === 'projects') {
           const uncached = renderProjectsSync();
@@ -985,6 +992,11 @@ export async function showProjectQuickPick(
     if (selected.quickAction === 'openFullPanel') {
       qp.hide();
       callbacks.onOpenFullPanel(mode);
+      return;
+    }
+    if (selected.quickAction === 'manageScanRoots') {
+      qp.hide();
+      await callbacks.onManageScanRoots();
       return;
     }
     if (selected.quickAction === 'openFolderNewWindow') {

@@ -72,6 +72,8 @@ export interface PanelState {
   projects: PanelProjectItem[];
   sections: PanelSection[];
   showGitBranch: boolean;
+  hiddenDiscoveredCount: number;
+  scanRootsCount: number;
 }
 
 export type HighlightRange = [number, number];
@@ -122,6 +124,8 @@ export interface BuildPanelStateOptions {
   platform: NodeJS.Platform;
   showGitBranch: boolean;
   previousProjectId?: string;
+  hiddenDiscoveredCount?: number;
+  scanRootsCount?: number;
 }
 
 const IDEA_AVATAR_GRADIENTS: readonly [string, string][] = [
@@ -286,7 +290,12 @@ export function matchText(
   };
 }
 
-export function matchesScope(project: PanelProjectItem, scope: SwitcherScope): boolean {
+export type ScopeMatchTarget = Pick<
+  PanelProjectItem,
+  'isCurrent' | 'isAttached' | 'pinned' | 'lastOpenedAt' | 'source' | 'groupId'
+>;
+
+export function matchesScope(project: ScopeMatchTarget, scope: SwitcherScope): boolean {
   if (scope === 'all') {
     return true;
   }
@@ -463,6 +472,22 @@ function toPanelProjectItem(
 }
 
 /**
+ * Merges active/current projects and flat recent/saved/discovered projects deduplicated by ID.
+ */
+export function collectSnapshotProjects(snapshot: ProjectSnapshot): ResolvedProject[] {
+  const ordered = new Map<string, ResolvedProject>();
+  for (const p of snapshot.current) {
+    ordered.set(p.id, p);
+  }
+  for (const p of snapshot.allFlatRecent) {
+    if (!ordered.has(p.id)) {
+      ordered.set(p.id, p);
+    }
+  }
+  return Array.from(ordered.values());
+}
+
+/**
  * Builds the serializable IDEA-style switcher panel state from a ProjectStore snapshot.
  */
 export function buildPanelState(
@@ -472,17 +497,7 @@ export function buildPanelState(
   sectionLabels: SectionLabels,
   options: BuildPanelStateOptions
 ): PanelState {
-  const orderedProjects = new Map<string, ResolvedProject>();
-  for (const p of snapshot.current) {
-    orderedProjects.set(p.id, p);
-  }
-  for (const p of snapshot.allFlatRecent) {
-    if (!orderedProjects.has(p.id)) {
-      orderedProjects.set(p.id, p);
-    }
-  }
-
-  const projects = Array.from(orderedProjects.values()).map((p) =>
+  const projects = collectSnapshotProjects(snapshot).map((p) =>
     toPanelProjectItem(p, branchByProjectId, options.showGitBranch)
   );
   const projectIds = new Set(projects.map((p) => p.id));
@@ -579,5 +594,7 @@ export function buildPanelState(
     projects,
     sections,
     showGitBranch: options.showGitBranch,
+    hiddenDiscoveredCount: options.hiddenDiscoveredCount ?? 0,
+    scanRootsCount: options.scanRootsCount ?? 0,
   };
 }

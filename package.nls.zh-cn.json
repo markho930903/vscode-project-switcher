@@ -34,6 +34,8 @@
   "cmd.revealInOS.title": "在系统文件管理器中显示",
   "cmd.copyPath.title": "复制项目路径",
   "cmd.openTerminal.title": "在集成终端中打开",
+  "cmd.manageScanRoots.title": "管理自动扫描目录...",
+  "cmd.restoreHiddenDiscovered.title": "恢复已隐藏的自动发现项目...",
   "cmd.exportJson.title": "导出项目配置 (JSON)...",
   "cmd.importJson.title": "导入项目配置 (JSON)...",
   "cfg.scanRoots.desc": "自动扫描 Git 仓库与项目的父目录列表（支持 ~ 主目录缩写）。",

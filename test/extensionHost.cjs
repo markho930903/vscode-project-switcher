@@ -1,9 +1,15 @@
 // Run only in a disposable VS Code profile via --extensionTestsPath.
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
 const vscode = require('vscode');
 const manifest = require('../package.json');
 
 exports.run = async () => {
+  assert.ok(
+    fs.existsSync(path.join(__dirname, '..', 'dist', 'webview', 'switcherPanel.css')),
+    'dist/webview/switcherPanel.css is missing'
+  );
   const extension = vscode.extensions.getExtension(manifest.publisher + '.' + manifest.name);
   assert.ok(extension);
   await extension.activate();

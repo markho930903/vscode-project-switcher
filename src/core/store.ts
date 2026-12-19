@@ -159,6 +159,45 @@ export class ProjectStore {
     return (await this.saveProjects([rawPathOrUri], opts, now))[0];
   }
 
+  getHiddenDiscoveredCount(): number {
+    return this.recent.hiddenDiscoveredIds?.length ?? 0;
+  }
+
+  getHiddenDiscoveredEntries(): DiscoveredEntry[] {
+    const ids = new Set(this.recent.hiddenDiscoveredIds ?? []);
+    const entries: DiscoveredEntry[] = [];
+    for (const id of ids) {
+      entries.push(
+        this.discovered.get(id) ?? {
+          id,
+          storedPath: id,
+          name: inferProjectName(id),
+          kind: inferProjectKind(id),
+        }
+      );
+    }
+    return entries.sort((a, b) => a.name.localeCompare(b.name));
+  }
+
+  async unhideDiscovered(ids: readonly string[]): Promise<number> {
+    if (!ids.length) {
+      return 0;
+    }
+    this.recent = this.loadRecent();
+    const existing = this.recent.hiddenDiscoveredIds ?? [];
+    if (!existing.length) {
+      return 0;
+    }
+    const toRestore = new Set(ids);
+    const remaining = existing.filter((id) => !toRestore.has(id));
+    const restoredCount = existing.length - remaining.length;
+    if (restoredCount > 0) {
+      this.recent.hiddenDiscoveredIds = remaining.length > 0 ? remaining : undefined;
+      await this.saveRecent();
+    }
+    return restoredCount;
+  }
+
   async saveProjects(
     paths: readonly string[],
     opts?: { alias?: string; groupId?: string; pinned?: boolean },
@@ -186,7 +225,16 @@ export class ProjectStore {
       if (opts?.pinned !== undefined) record.pinned = opts.pinned;
       return record;
     });
-    if (records.length) await this.saveSynced();
+    if (records.length) {
+      await this.saveSynced();
+      const hidden = this.recent.hiddenDiscoveredIds;
+      if (hidden?.length) {
+        const savedIds = new Set(records.map((r) => r.id));
+        if (hidden.some((id) => savedIds.has(id))) {
+          await this.unhideDiscovered(records.map((r) => r.id));
+        }
+      }
+    }
     return records;
   }
 
@@ -637,6 +685,10 @@ export class ProjectStore {
       throw new Error('Invalid JSON syntax');
     }
 
+    if (Array.isArray(parsed)) {
+      return this.importProjectManagerArray(parsed, mode);
+    }
+
     if (
       !parsed ||
       typeof parsed !== 'object' ||
@@ -697,6 +749,127 @@ export class ProjectStore {
         });
       }
     }
+    this.synced = { version: 1, groups: [...groups.values()], projects: [...projects.values()] };
+    await this.saveSynced();
+    return {
+      groupsAdded: groups.size - base.groups.length,
+      projectsAdded: projects.size - base.projects.length,
+    };
+  }
+
+  private async importProjectManagerArray(
+    incoming: unknown[],
+    mode: 'merge' | 'replace'
+  ): Promise<ImportSummary> {
+    interface ProjectManagerEntry {
+      name?: string;
+      rootPath: string;
+      tags?: string[];
+      group?: string;
+      enabled?: boolean;
+    }
+
+    const validated: ProjectManagerEntry[] = [];
+    for (const [index, raw] of incoming.entries()) {
+      const invalid = () => new Error(`Invalid Project Manager entry at [${index}]`);
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+        throw invalid();
+      }
+      const entry = raw as Record<string, unknown>;
+      if (typeof entry.rootPath !== 'string' || !entry.rootPath.trim()) {
+        throw invalid();
+      }
+      if (entry.name !== undefined && typeof entry.name !== 'string') {
+        throw invalid();
+      }
+      if (entry.enabled !== undefined && typeof entry.enabled !== 'boolean') {
+        throw invalid();
+      }
+      if (entry.group !== undefined && typeof entry.group !== 'string') {
+        throw invalid();
+      }
+      if (
+        entry.tags !== undefined &&
+        (!Array.isArray(entry.tags) || entry.tags.some((t) => typeof t !== 'string'))
+      ) {
+        throw invalid();
+      }
+      validated.push({
+        name: entry.name,
+        rootPath: entry.rootPath,
+        tags: entry.tags,
+        group: entry.group,
+        enabled: entry.enabled,
+      });
+    }
+
+    this.synced = this.loadSynced();
+    const base = mode === 'replace' ? DEFAULT_SYNCED : this.synced;
+    const groups = new Map(base.groups.map((g) => [g.id, g]));
+    const groupsByLowerName = new Map<string, ProjectGroup>();
+    for (const group of groups.values()) {
+      groupsByLowerName.set(group.name.toLowerCase(), group);
+    }
+    const projects = new Map(base.projects.map((p) => [p.id, p]));
+    const seenProjects = new Set<string>();
+    const now = Date.now();
+
+    const resolveOrCreateGroup = (rawName: string): string => {
+      const name = rawName.trim();
+      const existing = groupsByLowerName.get(name.toLowerCase());
+      if (existing) {
+        return existing.id;
+      }
+      const slug = name
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '_')
+        .replace(/^_+|_+$/g, '')
+        .slice(0, 24);
+      let id = `grp_import_${slug || groups.size}`;
+      let suffix = 1;
+      while (groups.has(id)) {
+        id = `grp_import_${slug || 'g'}_${suffix++}`;
+      }
+      const created: ProjectGroup = { id, name, order: groups.size };
+      groups.set(id, created);
+      groupsByLowerName.set(name.toLowerCase(), created);
+      return id;
+    };
+
+    for (const entry of validated) {
+      if (entry.enabled === false) {
+        continue;
+      }
+      const storedPath = toStoredPath(entry.rootPath, this.homeDir);
+      const id = makeProjectId(storedPath);
+      if (!id || seenProjects.has(id)) {
+        continue;
+      }
+      seenProjects.add(id);
+
+      const groupLabel =
+        entry.group?.trim() ||
+        entry.tags?.map((t) => t.trim()).find(Boolean);
+      const groupId = groupLabel ? resolveOrCreateGroup(groupLabel) : undefined;
+      const inferredName = inferProjectName(storedPath);
+      const trimmedName = entry.name?.trim();
+      const alias = trimmedName && trimmedName !== inferredName ? trimmedName : undefined;
+
+      if (!projects.has(id)) {
+        projects.set(id, {
+          id,
+          storedPath,
+          name: inferredName,
+          alias,
+          kind: inferProjectKind(storedPath),
+          saved: true,
+          pinned: false,
+          groupId,
+          addedAt: now,
+        });
+      }
+    }
+
     this.synced = { version: 1, groups: [...groups.values()], projects: [...projects.values()] };
     await this.saveSynced();
     return {

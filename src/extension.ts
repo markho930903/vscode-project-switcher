@@ -8,6 +8,7 @@ import { scanProjectRoots } from './core/scanner.js';
 import { ProjectStore, SYNCED_STORE_KEY } from './core/store.js';
 import type { ProjectGroup, ResolvedProject } from './core/types.js';
 import { getConfig } from './vscode/config.js';
+import { ActiveGitHeadWatcher } from './vscode/gitWatcher.js';
 import {
   disposeActiveQuickPickSession,
   setActiveQuickPickMode,
@@ -75,6 +76,8 @@ export function activate(context: vscode.ExtensionContext): void {
     void statusBar.update();
     switcherPanel.refreshIfOpen();
   };
+
+  const gitWatcher = new ActiveGitHeadWatcher(gitCache, getConfig, refreshUI);
 
   const promptAddedProjectActions = (project: ResolvedProject) => {
     const thisWindowLabel = vscode.l10n.t('This Window');
@@ -293,6 +296,7 @@ export function activate(context: vscode.ExtensionContext): void {
         onOpenTerminal: openProjectTerminal,
         onCopyPath: copyProjectPath,
         onCreateGroup: createGroupInteractive,
+        onManageScanRoots: manageScanRootsInteractive,
       },
       { mode, focusStore }
     );
@@ -458,12 +462,161 @@ export function activate(context: vscode.ExtensionContext): void {
     terminal.show();
   };
 
+  const manageScanRootsInteractive = async (): Promise<void> => {
+    type ScanItem = vscode.QuickPickItem & {
+      action?: 'add' | 'settings';
+      rootValue?: string;
+    };
+
+    const removeButton: vscode.QuickInputButton = {
+      iconPath: new vscode.ThemeIcon('trash'),
+      tooltip: vscode.l10n.t('Remove Scan Folder'),
+    };
+
+    const updateRoots = async (nextRoots: string[]) => {
+      await vscode.workspace
+        .getConfiguration('projectSwitcher')
+        .update('scanRoots', nextRoots, vscode.ConfigurationTarget.Global);
+      await runScan(true);
+    };
+
+    const qp = vscode.window.createQuickPick<ScanItem>();
+    qp.title = vscode.l10n.t('Manage Scan Folders');
+    qp.placeholder = vscode.l10n.t('Add or remove directories for automatic project discovery');
+
+    const render = () => {
+      const roots = getConfig().scanRoots;
+      const items: ScanItem[] = [
+        {
+          label: `$(new-folder) ${vscode.l10n.t('Add Scan Folder...')}`,
+          description: vscode.l10n.t('Automatically discover projects under a parent folder'),
+          action: 'add',
+        },
+      ];
+      if (roots.length > 0) {
+        items.push({
+          label: vscode.l10n.t('Configured Scan Folders'),
+          kind: vscode.QuickPickItemKind.Separator,
+        });
+        for (const root of roots) {
+          items.push({
+            label: `$(folder-library) ${root}`,
+            rootValue: root,
+            buttons: [removeButton],
+          });
+        }
+      }
+      items.push(
+        { label: '', kind: vscode.QuickPickItemKind.Separator },
+        {
+          label: `$(gear) ${vscode.l10n.t('Open Scan Settings')}`,
+          action: 'settings',
+        }
+      );
+      qp.items = items;
+    };
+
+    await new Promise<void>((resolve) => {
+      qp.onDidHide(() => {
+        qp.dispose();
+        resolve();
+      });
+      qp.onDidTriggerItemButton(async (event) => {
+        const rootValue = event.item.rootValue;
+        if (!rootValue) {
+          return;
+        }
+        const nextRoots = getConfig().scanRoots.filter((r) => r !== rootValue);
+        await updateRoots(nextRoots);
+        render();
+      });
+      qp.onDidAccept(async () => {
+        const picked = qp.selectedItems[0];
+        if (!picked) {
+          return;
+        }
+        if (picked.action === 'settings') {
+          qp.hide();
+          await vscode.commands.executeCommand(
+            'workbench.action.openSettings',
+            'projectSwitcher.scanRoots'
+          );
+          return;
+        }
+        if (picked.action === 'add') {
+          qp.hide();
+          const uris = await vscode.window.showOpenDialog({
+            canSelectFiles: false,
+            canSelectFolders: true,
+            canSelectMany: true,
+            openLabel: vscode.l10n.t('Add'),
+            title: vscode.l10n.t('Select Parent Folder to Scan'),
+          });
+          if (!uris || uris.length === 0) {
+            return;
+          }
+          const current = getConfig().scanRoots;
+          const seen = new Set(current);
+          const nextRoots = [...current];
+          let addedCount = 0;
+          for (const uri of uris) {
+            const stored = toStoredPath(uri.fsPath, homeDir);
+            if (stored && !seen.has(stored)) {
+              seen.add(stored);
+              nextRoots.push(stored);
+              addedCount++;
+            }
+          }
+          if (addedCount > 0) {
+            await updateRoots(nextRoots);
+            void vscode.window.showInformationMessage(
+              vscode.l10n.t('Added {0} scan folder(s).', addedCount)
+            );
+          }
+        }
+      });
+      render();
+      qp.show();
+    });
+  };
+
+  const restoreHiddenDiscoveredInteractive = async (): Promise<void> => {
+    store.reloadFromAdapters();
+    const hidden = store.getHiddenDiscoveredEntries();
+    if (hidden.length === 0) {
+      void vscode.window.showInformationMessage(
+        vscode.l10n.t('No hidden discovered projects.')
+      );
+      return;
+    }
+    const picked = await vscode.window.showQuickPick(
+      hidden.map((entry) => ({
+        label: `$(folder) ${entry.name}`,
+        description: entry.storedPath,
+        entry,
+      })),
+      {
+        canPickMany: true,
+        title: vscode.l10n.t('Restore Hidden Projects'),
+        placeHolder: vscode.l10n.t('Select hidden discovered projects to show again'),
+      }
+    );
+    if (!picked || picked.length === 0) {
+      return;
+    }
+    const restored = await store.unhideDiscovered(picked.map((item) => item.entry.id));
+    refreshUI();
+    void vscode.window.showInformationMessage(
+      vscode.l10n.t('Restored {0} discovered project(s).', restored)
+    );
+  };
+
   const exportProjectsJson = async (): Promise<void> => {
     store.reloadFromAdapters();
     const uri = await vscode.window.showSaveDialog({
       title: vscode.l10n.t('Export Projects JSON'),
       filters: { JSON: ['json'] },
-      defaultUri: vscode.Uri.file(`${homeDir}/project-switcher-export.json`),
+      defaultUri: vscode.Uri.file(`${homeDir}/projdeck-export.json`),
     });
     if (!uri) {
       return;
@@ -537,13 +690,15 @@ export function activate(context: vscode.ExtensionContext): void {
       },
       onChanged: refreshUI,
       onRenameAlias: renameProjectAlias,
-      onMoveToGroup: (project) => moveProjectsToGroup([project]),
+      onMoveProjectsToGroup: moveProjectsToGroup,
       onRevealInOS: revealProjectInOS,
       onOpenTerminal: openProjectTerminal,
       onCopyPath: copyProjectPath,
       onCreateGroup: createGroupInteractive,
       onRenameGroup: renameGroupInteractive,
       onDeleteGroup: deleteGroupInteractive,
+      onManageScanRoots: manageScanRootsInteractive,
+      onRestoreHiddenDiscovered: restoreHiddenDiscoveredInteractive,
       onPruneMissing: pruneMissingProjects,
       onExportJson: exportProjectsJson,
       onImportJson: importProjectsJson,
@@ -560,6 +715,7 @@ export function activate(context: vscode.ExtensionContext): void {
 
   context.subscriptions.push(
     statusBar,
+    gitWatcher,
     switcherPanel,
     { dispose: disposeActiveQuickPickSession },
     vscode.window.onDidChangeWindowState((e) => {
@@ -570,6 +726,7 @@ export function activate(context: vscode.ExtensionContext): void {
     }),
     vscode.workspace.onDidChangeWorkspaceFolders(() => {
       void recordActivePrimary(false);
+      void gitWatcher.syncToWorkspace();
     }),
     vscode.workspace.onDidChangeConfiguration((e) => {
       if (!e.affectsConfiguration('projectSwitcher')) {
@@ -577,6 +734,9 @@ export function activate(context: vscode.ExtensionContext): void {
       }
       const cfg = getConfig();
       store.setMaxRecentItems(cfg.maxRecentItems);
+      if (e.affectsConfiguration('projectSwitcher.showGitBranch')) {
+        void gitWatcher.syncToWorkspace();
+      }
       if (
         e.affectsConfiguration('projectSwitcher.scanRoots') ||
         e.affectsConfiguration('projectSwitcher.scanDepth') ||
@@ -785,12 +945,18 @@ export function activate(context: vscode.ExtensionContext): void {
       }
       await openProjectTerminal(project);
     }),
+    vscode.commands.registerCommand('projectSwitcher.manageScanRoots', manageScanRootsInteractive),
+    vscode.commands.registerCommand(
+      'projectSwitcher.restoreHiddenDiscovered',
+      restoreHiddenDiscoveredInteractive
+    ),
     vscode.commands.registerCommand('projectSwitcher.exportJson', exportProjectsJson),
     vscode.commands.registerCommand('projectSwitcher.importJson', importProjectsJson)
   );
 
   // Initial population without blocking extension activation
   void recordActivePrimary(true);
+  void gitWatcher.syncToWorkspace();
   void runScan(false);
 }
 

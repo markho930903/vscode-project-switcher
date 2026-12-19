@@ -28,10 +28,10 @@ function parseHeadContent(content: string): string | undefined {
 }
 
 /**
- * Reads the current Git branch (or short detached SHA) directly from `.git/HEAD`
- * without spawning any child processes. Returns undefined on non-git or unreadable paths.
+ * Resolves the `.git/HEAD` file path for a directory, following `gitdir:` pointer files
+ * used by Git worktrees and submodules. Returns undefined for non-git or unreadable paths.
  */
-export async function readGitBranch(dirPath: string): Promise<string | undefined> {
+export async function resolveGitHeadPath(dirPath: string): Promise<string | undefined> {
   if (!dirPath) {
     return undefined;
   }
@@ -57,7 +57,23 @@ export async function readGitBranch(dirPath: string): Promise<string | undefined
       return undefined;
     }
 
-    const headContent = await fs.readFile(path.join(gitDir, 'HEAD'), 'utf8');
+    return path.join(gitDir, 'HEAD');
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Reads the current Git branch (or short detached SHA) directly from `.git/HEAD`
+ * without spawning any child processes. Returns undefined on non-git or unreadable paths.
+ */
+export async function readGitBranch(dirPath: string): Promise<string | undefined> {
+  const headPath = await resolveGitHeadPath(dirPath);
+  if (!headPath) {
+    return undefined;
+  }
+  try {
+    const headContent = await fs.readFile(headPath, 'utf8');
     return parseHeadContent(headContent);
   } catch {
     return undefined;

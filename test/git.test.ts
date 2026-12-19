@@ -3,7 +3,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { after, describe, it } from 'node:test';
-import { GitBranchCache, readGitBranch } from '../src/core/git.js';
+import { GitBranchCache, readGitBranch, resolveGitHeadPath } from '../src/core/git.js';
 
 describe('git', () => {
   const tempDirs: string[] = [];
@@ -48,6 +48,16 @@ describe('git', () => {
     await fs.writeFile(path.join(worktree, '.git'), `gitdir: ../actual-git\n`);
 
     assert.equal(await readGitBranch(worktree), 'hotfix/v2');
+    assert.equal(await resolveGitHeadPath(worktree), path.join(realGit, 'HEAD'));
+  });
+
+  it('resolves HEAD path for regular repos and returns undefined for non-git dirs', async () => {
+    const repo = await makeTempDir();
+    await fs.mkdir(path.join(repo, '.git'), { recursive: true });
+    assert.equal(await resolveGitHeadPath(repo), path.join(repo, '.git', 'HEAD'));
+
+    const plain = await makeTempDir();
+    assert.equal(await resolveGitHeadPath(plain), undefined);
   });
 
   it('returns undefined for non-git directories and supports cache invalidation', async () => {

@@ -2,7 +2,7 @@ import * as vscode from 'vscode';
 import type { GitBranchCache } from '../core/git.js';
 import type { ProjectStore } from '../core/store.js';
 import type { ProjectSwitcherConfig } from './config.js';
-import { getActiveWorkspaceEntries } from './switcher.js';
+import { getActiveWorkspaceEntries, resolveProjectGitDir } from './switcher.js';
 
 function escapeMarkdown(value: string): string {
   return value.replace(/[\\`*_{}[\]()#+\-.!]/g, '\\$&');
@@ -102,6 +102,17 @@ export class ProjectStatusBar implements vscode.Disposable {
       branch = await this.gitCache.getBranch(primary.resolvedPath);
       if (generation !== this.generation) {
         return;
+      }
+    } else if (cfg.showGitBranch && primary.kind === 'workspace') {
+      const gitDir = await resolveProjectGitDir(primary);
+      if (generation !== this.generation) {
+        return;
+      }
+      if (gitDir) {
+        branch = await this.gitCache.getBranch(gitDir);
+        if (generation !== this.generation) {
+          return;
+        }
       }
     }
 

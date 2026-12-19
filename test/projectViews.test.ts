@@ -34,7 +34,13 @@ function makeMockUri(raw: string) {
   };
 }
 
-function setup(window = {}, workspaceOverrides: { workspaceFolders?: Array<{ uri: ReturnType<typeof makeMockUri> }> } = {}) {
+function setup(
+  window = {},
+  workspaceOverrides: {
+    workspaceFolders?: Array<{ uri: ReturnType<typeof makeMockUri> }>;
+    workspaceFile?: ReturnType<typeof makeMockUri>;
+  } = {}
+) {
   const executedCommands: Array<{ command: string; args: unknown[] }> = [];
   const updateWorkspaceCalls: Array<{
     start: number;
@@ -57,6 +63,7 @@ function setup(window = {}, workspaceOverrides: { workspaceFolders?: Array<{ uri
       parse: (raw: string) => makeMockUri(raw),
     },
     workspace: {
+      workspaceFile: workspaceOverrides.workspaceFile,
       workspaceFolders,
       updateWorkspaceFolders: (start: number, deleteCount: number, ...added: Array<{ uri: ReturnType<typeof makeMockUri> }>) => {
         updateWorkspaceCalls.push({ start, deleteCount, added });
@@ -392,4 +399,31 @@ it('renders current project only under Current & Attached and not again under Re
     Array.from(projectItems, (item) => item.project?.name),
     ['current', 'other']
   );
+});
+
+it('displays Git branch for an active .code-workspace using its primary local folder', async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'pd-ws-branch-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  await fs.mkdir(path.join(dir, '.git'), { recursive: true });
+  await fs.writeFile(path.join(dir, '.git', 'HEAD'), 'ref: refs/heads/feat/live-watch\n');
+  const wsFile = path.join(dir, 'demo.code-workspace');
+  await fs.writeFile(wsFile, JSON.stringify({ folders: [{ path: '.' }] }));
+
+  const mainItem = { text: '', tooltip: undefined as unknown, show() {}, hide() {} };
+  const newWindowItem = { tooltip: '', show() {}, hide() {} };
+  let calls = 0;
+  const { store, git, config, ProjectStatusBar } = setup(
+    { createStatusBarItem: () => (calls++ === 0 ? mainItem : newWindowItem) },
+    {
+      workspaceFile: makeMockUri(`file://${wsFile}`),
+      workspaceFolders: [{ uri: makeMockUri(`file://${dir}`) }],
+    }
+  );
+  config.showGitBranch = true;
+  config.showStatusBar = true;
+
+  const bar = new ProjectStatusBar(store, git, () => config);
+  await bar.update();
+  const md = mainItem.tooltip as { text: string };
+  assert.ok(md.text.includes('feat/live-watch'), `Expected branch in tooltip, got: ${md.text}`);
 });

@@ -234,6 +234,76 @@ describe('library integrity', () => {
     await next.saveProject('/app');
     assert.equal(next.getSnapshot([]).recent.length, 1);
   });
+
+  it('lists, restores, and clears hidden discovered entries on explicit save', async () => {
+    const synced = createMemoryAdapter();
+    const local = createMemoryAdapter();
+    const store = new ProjectStore(synced, local, '/home');
+    const discovered = [
+      { id: '/alpha', kind: 'folder' as const, storedPath: '/alpha', name: 'alpha' },
+      { id: '/beta', kind: 'folder' as const, storedPath: '/beta', name: 'beta' },
+    ];
+    store.setDiscovered(discovered);
+    await store.removeProjects(['/alpha', '/beta']);
+
+    assert.equal(store.getHiddenDiscoveredCount(), 2);
+    assert.deepEqual(
+      store.getHiddenDiscoveredEntries().map((e) => e.name),
+      ['alpha', 'beta']
+    );
+
+    const restored = await store.unhideDiscovered(['/alpha']);
+    assert.equal(restored, 1);
+    assert.equal(store.getHiddenDiscoveredCount(), 1);
+    assert.deepEqual(
+      store.getSnapshot([]).discovered.map((p) => p.name),
+      ['alpha']
+    );
+
+    // Explicit save also clears hidden status for /beta
+    await store.saveProjects(['/beta']);
+    assert.equal(store.getHiddenDiscoveredCount(), 0);
+  });
+
+  it('imports VS Code Project Manager projects.json arrays atomically', async () => {
+    const state = createMemoryAdapter();
+    const store = new ProjectStore(state, state, '/home');
+    const existingGroup = await store.createGroup('Work');
+    await store.saveProject('/home/existing', { groupId: existingGroup.id });
+
+    const pmArray = [
+      { name: 'API Service', rootPath: '/home/api', group: 'work' },
+      { name: 'web', rootPath: '/home/web', tags: ['Frontend', 'UI'] },
+      { name: 'Disabled', rootPath: '/home/off', enabled: false },
+      { name: 'Duplicate', rootPath: '/home/api/' },
+    ];
+
+    const summary = await store.importJson(JSON.stringify(pmArray), 'merge');
+    assert.equal(summary.groupsAdded, 1); // Frontend (work matched existing Work case-insensitively)
+    assert.equal(summary.projectsAdded, 2);
+
+    const snap = store.getSnapshot([]);
+    const workGroup = snap.groups.find((g) => g.group.name === 'Work');
+    const feGroup = snap.groups.find((g) => g.group.name === 'Frontend');
+    assert.ok(workGroup);
+    assert.ok(feGroup);
+    assert.equal(workGroup.projects.some((p) => p.displayName === 'API Service' && p.alias === 'API Service'), true);
+    assert.equal(feGroup.projects.some((p) => p.name === 'web' && !p.alias), true);
+    assert.equal(snap.allFlatRecent.some((p) => p.name === 'off'), false);
+
+    // Malformed array rejects without altering store
+    const before = store.exportJson();
+    await assert.rejects(
+      store.importJson(JSON.stringify([{ name: 'Ok', rootPath: '/home/ok' }, { name: 'Bad' }]), 'replace')
+    );
+    assert.equal(store.exportJson(), before);
+
+    // Valid replace resets existing items
+    const replaced = await store.importJson(JSON.stringify([{ rootPath: '/home/only' }]), 'replace');
+    assert.equal(replaced.groupsAdded, 0);
+    assert.equal(replaced.projectsAdded, 1);
+    assert.deepEqual(store.getSnapshot([]).allFlatRecent.map((p) => p.name), ['only']);
+  });
 });
 
 it('keeps entries edited or reopened while a missing-path check is pending', async () => {

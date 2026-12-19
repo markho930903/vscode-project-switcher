@@ -1,6 +1,7 @@
 .vscode/**
 .vscode-test/**
 .codegraph/**
+.github/**
 src/**
 test/**
 node_modules/**

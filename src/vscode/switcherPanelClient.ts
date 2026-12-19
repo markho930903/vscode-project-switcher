@@ -40,7 +40,14 @@ const visibleRows: HTMLElement[] = [];
 let selectedIndex = -1;
 let menuProjectId: string | null = null;
 let isBusy = false;
+const selectedProjectIds = new Set<string>();
+let selectionAnchorIndex = -1;
+let dragState:
+  | { kind: 'group'; groupId: string }
+  | { kind: 'projects'; projectIds: string[] }
+  | null = null;
 
+const elMain = document.getElementById('idea-main')!;
 const elIdentity = document.getElementById('current-identity')!;
 const elScopeNav = document.getElementById('scope-nav')!;
 const elGroupsNav = document.getElementById('groups-nav')!;
@@ -52,6 +59,15 @@ const elSortSwitch = document.getElementById('sort-switch')!;
 const elScopeHeading = document.getElementById('scope-heading')!;
 const elScopeTotal = document.getElementById('scope-total')!;
 const elCollapseToggle = document.getElementById('btn-collapse-toggle')!;
+const elBatchBar = document.getElementById('batch-bar')!;
+const elBatchCount = document.getElementById('batch-count')!;
+const elBatchSelectAll = document.getElementById('btn-batch-select-all') as HTMLButtonElement;
+const elBatchPin = document.getElementById('btn-batch-pin') as HTMLButtonElement;
+const elBatchUnpin = document.getElementById('btn-batch-unpin') as HTMLButtonElement;
+const elBatchMove = document.getElementById('btn-batch-move') as HTMLButtonElement;
+const elBatchRemove = document.getElementById('btn-batch-remove') as HTMLButtonElement;
+const elBatchClear = document.getElementById('btn-batch-clear') as HTMLButtonElement;
+const elRestoreHidden = document.getElementById('btn-restore-hidden') as HTMLButtonElement;
 const elList = document.getElementById('project-list')!;
 const elRefresh = document.getElementById('btn-refresh') as HTMLButtonElement;
 const elAddBtn = document.getElementById('btn-add-project')!;
@@ -118,6 +134,7 @@ const ICONS = {
   more: () => createSvg([{ tag: 'circle', cx: 3.5, cy: 8, r: 1.1, fill: 'currentColor', stroke: 'none' }, { tag: 'circle', cx: 8, cy: 8, r: 1.1, fill: 'currentColor', stroke: 'none' }, { tag: 'circle', cx: 12.5, cy: 8, r: 1.1, fill: 'currentColor', stroke: 'none' }], 14),
   workspace: () => createSvg([{ tag: 'rect', x: 2.5, y: 2.5, width: 4.5, height: 4.5, rx: 0.8 }, { tag: 'rect', x: 9, y: 2.5, width: 4.5, height: 4.5, rx: 0.8 }, { tag: 'rect', x: 2.5, y: 9, width: 11, height: 4.5, rx: 0.8 }], 9),
   remote: () => createSvg([{ d: 'M5.5 5L2.5 8l3 3M10.5 5l3 3-3 3' }], 9),
+  check: () => createSvg([{ d: 'M3.5 8.2l3 3 6-6.2' }], 12),
 };
 
 function formatTpl(tpl: string, val: string | number) {
@@ -238,6 +255,117 @@ function makeScopeButton(scopeId: SwitcherScope, iconNode: SVGElement, labelText
   return btn;
 }
 
+function clearDragVisuals() {
+  for (const el of document.querySelectorAll('.is-dragging, .is-drop-target')) {
+    el.classList.remove('is-dragging');
+    el.classList.remove('is-drop-target');
+  }
+}
+
+function getVisibleUniqueProjectIds(): string[] {
+  const seen = new Set<string>();
+  const ids: string[] = [];
+  for (const row of visibleRows) {
+    const id = row.dataset.projectId;
+    if (id && !seen.has(id)) {
+      seen.add(id);
+      ids.push(id);
+    }
+  }
+  return ids;
+}
+
+function updateBatchBar() {
+  const count = selectedProjectIds.size;
+  if (typeof elMain.classList.toggle === 'function') {
+    elMain.classList.toggle('has-selection', count > 0);
+  } else if (count > 0) {
+    elMain.classList.add('has-selection');
+  } else {
+    elMain.classList.remove('has-selection');
+  }
+  elBatchBar.hidden = count === 0;
+  if (count === 0) {
+    return;
+  }
+
+  elBatchCount.textContent = formatTpl(I18N.selectedCount, count);
+  const visibleIds = getVisibleUniqueProjectIds();
+  const allVisibleSelected =
+    visibleIds.length > 0 && visibleIds.every((id) => selectedProjectIds.has(id));
+  elBatchSelectAll.textContent = allVisibleSelected ? I18N.clearSelection : I18N.selectAll;
+
+  if (panelState) {
+    const selectedProjects = panelState.projects.filter((p) => selectedProjectIds.has(p.id));
+    elBatchPin.disabled = !selectedProjects.some((p) => !p.pinned);
+    elBatchUnpin.disabled = !selectedProjects.some((p) => p.pinned);
+  }
+}
+
+function syncCheckedRows() {
+  for (const row of visibleRows) {
+    const id = row.dataset.projectId;
+    const checked = Boolean(id && selectedProjectIds.has(id));
+    if (checked) {
+      row.classList.add('is-checked');
+    } else {
+      row.classList.remove('is-checked');
+    }
+    const checkBtn =
+      typeof row.querySelector === 'function'
+        ? row.querySelector<HTMLElement>('.row-select-btn')
+        : null;
+    if (checkBtn) {
+      checkBtn.setAttribute('aria-checked', checked ? 'true' : 'false');
+    }
+  }
+  updateBatchBar();
+}
+
+function toggleProjectSelection(projectId: string, rowIndex: number, shiftKey: boolean) {
+  if (shiftKey && selectionAnchorIndex >= 0 && selectionAnchorIndex < visibleRows.length) {
+    const start = Math.min(selectionAnchorIndex, rowIndex);
+    const end = Math.max(selectionAnchorIndex, rowIndex);
+    for (let i = start; i <= end; i++) {
+      const id = visibleRows[i]?.dataset.projectId;
+      if (id) selectedProjectIds.add(id);
+    }
+  } else if (selectedProjectIds.has(projectId)) {
+    selectedProjectIds.delete(projectId);
+    selectionAnchorIndex = rowIndex;
+  } else {
+    selectedProjectIds.add(projectId);
+    selectionAnchorIndex = rowIndex;
+  }
+  syncCheckedRows();
+}
+
+function attachProjectDropTarget(el: HTMLElement, onDropProjects: (projectIds: string[]) => void) {
+  el.addEventListener('dragover', (e: Event) => {
+    const de = e as DragEvent;
+    if (dragState?.kind !== 'projects') return;
+    de.preventDefault();
+    if (de.dataTransfer) de.dataTransfer.dropEffect = 'move';
+    el.classList.add('is-drop-target');
+  });
+  el.addEventListener('dragleave', () => {
+    el.classList.remove('is-drop-target');
+  });
+  el.addEventListener('drop', (e: Event) => {
+    const de = e as DragEvent;
+    el.classList.remove('is-drop-target');
+    if (dragState?.kind !== 'projects') return;
+    de.preventDefault();
+    const projectIds = dragState.projectIds;
+    dragState = null;
+    clearDragVisuals();
+    onDropProjects(projectIds);
+    selectedProjectIds.clear();
+    selectionAnchorIndex = -1;
+    updateBatchBar();
+  });
+}
+
 function renderSidebar() {
   if (!panelState) return;
   elScopeNav.replaceChildren();
@@ -248,7 +376,11 @@ function renderSidebar() {
   if (c.current > 0) {
     elScopeNav.appendChild(makeScopeButton('current', ICONS.current(), I18N.currentAndAttached, c.current));
   }
-  elScopeNav.appendChild(makeScopeButton('pinned', ICONS.pinned(), I18N.pinned, c.pinned));
+  const pinnedBtn = makeScopeButton('pinned', ICONS.pinned(), I18N.pinned, c.pinned);
+  attachProjectDropTarget(pinnedBtn, (projectIds) => {
+    post({ type: 'batchPin', projectIds, pinned: true });
+  });
+  elScopeNav.appendChild(pinnedBtn);
   elScopeNav.appendChild(makeScopeButton('recent', ICONS.recent(), I18N.recent, c.recent));
   if (c.discovered > 0) {
     elScopeNav.appendChild(makeScopeButton('discovered', ICONS.discovered(), I18N.discovered, c.discovered));
@@ -258,6 +390,58 @@ function renderSidebar() {
     const scopeId: SwitcherScope = `group:${group.id}`;
     const row = document.createElement('div');
     row.className = 'group-row' + (currentScope === scopeId ? ' is-active' : '');
+    row.dataset.groupId = group.id;
+    row.draggable = true;
+
+    row.addEventListener('dragstart', (e: Event) => {
+      const de = e as DragEvent;
+      dragState = { kind: 'group', groupId: group.id };
+      row.classList.add('is-dragging');
+      if (de.dataTransfer) {
+        de.dataTransfer.effectAllowed = 'move';
+        de.dataTransfer.setData('text/plain', group.id);
+      }
+    });
+    row.addEventListener('dragover', (e: Event) => {
+      const de = e as DragEvent;
+      if (
+        !dragState ||
+        (dragState.kind === 'group' && dragState.groupId === group.id)
+      ) {
+        return;
+      }
+      de.preventDefault();
+      if (de.dataTransfer) de.dataTransfer.dropEffect = 'move';
+      row.classList.add('is-drop-target');
+    });
+    row.addEventListener('dragleave', () => {
+      row.classList.remove('is-drop-target');
+    });
+    row.addEventListener('drop', (e: Event) => {
+      const de = e as DragEvent;
+      row.classList.remove('is-drop-target');
+      if (!dragState) return;
+      if (dragState.kind === 'group' && dragState.groupId !== group.id) {
+        de.preventDefault();
+        const sourceGroupId = dragState.groupId;
+        dragState = null;
+        clearDragVisuals();
+        post({ type: 'reorderGroup', sourceGroupId, targetGroupId: group.id });
+      } else if (dragState.kind === 'projects') {
+        de.preventDefault();
+        const projectIds = dragState.projectIds;
+        dragState = null;
+        clearDragVisuals();
+        post({ type: 'assignProjectsToGroup', projectIds, groupId: group.id });
+        selectedProjectIds.clear();
+        selectionAnchorIndex = -1;
+        updateBatchBar();
+      }
+    });
+    row.addEventListener('dragend', () => {
+      dragState = null;
+      clearDragVisuals();
+    });
 
     const btn = makeScopeButton(scopeId, ICONS.folder(), group.name, group.count);
 
@@ -292,7 +476,18 @@ function renderSidebar() {
   }
 
   if (panelState.groups.length > 0 && c.ungrouped > 0) {
-    elGroupsNav.appendChild(makeScopeButton('ungrouped', ICONS.ungrouped(), I18N.ungrouped, c.ungrouped));
+    const ungroupedBtn = makeScopeButton('ungrouped', ICONS.ungrouped(), I18N.ungrouped, c.ungrouped);
+    attachProjectDropTarget(ungroupedBtn, (projectIds) => {
+      post({ type: 'assignProjectsToGroup', projectIds, groupId: '' });
+    });
+    elGroupsNav.appendChild(ungroupedBtn);
+  }
+
+  const hiddenCount = panelState.hiddenDiscoveredCount ?? 0;
+  elRestoreHidden.hidden = hiddenCount <= 0;
+  if (hiddenCount > 0) {
+    elRestoreHidden.textContent = `${I18N.restoreHidden} (${hiddenCount})`;
+    elRestoreHidden.title = `${I18N.restoreHidden} (${hiddenCount})`;
   }
 }
 
@@ -462,10 +657,26 @@ function buildProjectRow(match: FilteredProjectMatch, showGroupMeta: boolean) {
   const p = match.project;
   const row = document.createElement('div');
   const rowIndex = visibleRows.push(row) - 1;
-  row.className = 'project-row';
+  const isChecked = selectedProjectIds.has(p.id);
+  row.className = 'project-row' + (isChecked ? ' is-checked' : '');
   row.setAttribute('role', 'option');
   row.setAttribute('aria-selected', 'false');
   row.dataset.projectId = p.id;
+  row.draggable = true;
+  row.title = I18N.dragToGroupHint;
+
+  const selectBtn = document.createElement('button');
+  selectBtn.type = 'button';
+  selectBtn.className = 'row-select-btn';
+  selectBtn.setAttribute('role', 'checkbox');
+  selectBtn.setAttribute('aria-checked', isChecked ? 'true' : 'false');
+  selectBtn.setAttribute('aria-label', formatTpl(I18N.selectProject, p.displayName));
+  selectBtn.title = formatTpl(I18N.selectProject, p.displayName);
+  selectBtn.appendChild(ICONS.check());
+  selectBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    toggleProjectSelection(p.id, rowIndex, (e as MouseEvent).shiftKey);
+  });
 
   const av = buildAvatarElement(p);
 
@@ -622,12 +833,34 @@ function buildProjectRow(match: FilteredProjectMatch, showGroupMeta: boolean) {
   });
 
   actions.append(quickActions, moreBtn);
-  row.append(av, main, actions);
+  row.append(selectBtn, av, main, actions);
+
+  row.addEventListener('dragstart', (e: Event) => {
+    const de = e as DragEvent;
+    const projectIds =
+      selectedProjectIds.has(p.id) && selectedProjectIds.size > 1
+        ? Array.from(selectedProjectIds)
+        : [p.id];
+    dragState = { kind: 'projects', projectIds };
+    row.classList.add('is-dragging');
+    if (de.dataTransfer) {
+      de.dataTransfer.effectAllowed = 'move';
+      de.dataTransfer.setData('text/plain', projectIds.join('\n'));
+    }
+  });
+
+  row.addEventListener('dragend', () => {
+    dragState = null;
+    clearDragVisuals();
+  });
 
   row.addEventListener('click', (e) => {
-    if (e.metaKey || e.ctrlKey) {
+    const me = e as MouseEvent;
+    if (me.shiftKey) {
+      toggleProjectSelection(p.id, rowIndex, true);
+    } else if (me.metaKey || me.ctrlKey) {
       openProjectOpposite(p);
-    } else if (e.altKey) {
+    } else if (me.altKey) {
       if (!p.isCurrent && !p.isAttached) post({ type: 'attach', projectId: p.id });
       else if (p.isAttached) post({ type: 'detach', projectId: p.id });
     } else {
@@ -673,10 +906,10 @@ function renderEmptyState(isSearchOrFiltered: boolean) {
   desc.className = 'empty-desc';
   desc.textContent = isSearchOrFiltered ? I18N.noMatchesHint : I18N.emptyHint;
 
-  const btn = document.createElement('button');
-  btn.type = 'button';
-  btn.className = 'primary-btn empty-cta';
   if (isSearchOrFiltered) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'primary-btn empty-cta';
     btn.textContent = I18N.resetFilters;
     btn.addEventListener('click', () => {
       elSearch.value = '';
@@ -685,12 +918,27 @@ function renderEmptyState(isSearchOrFiltered: boolean) {
       renderAll();
       elSearch.focus();
     });
+    wrap.append(icon, title, desc, btn);
   } else {
-    btn.textContent = I18N.addProject;
-    btn.addEventListener('click', () => post({ type: 'addProject' }));
+    const actionsWrap = document.createElement('div');
+    actionsWrap.className = 'empty-actions';
+
+    const addBtn = document.createElement('button');
+    addBtn.type = 'button';
+    addBtn.className = 'primary-btn empty-cta';
+    addBtn.textContent = I18N.addProject;
+    addBtn.addEventListener('click', () => post({ type: 'addProject' }));
+
+    const scanBtn = document.createElement('button');
+    scanBtn.type = 'button';
+    scanBtn.className = 'secondary-btn';
+    scanBtn.textContent = I18N.manageScanRoots;
+    scanBtn.addEventListener('click', () => post({ type: 'manageScanRoots' }));
+
+    actionsWrap.append(addBtn, scanBtn);
+    wrap.append(icon, title, desc, actionsWrap);
   }
 
-  wrap.append(icon, title, desc, btn);
   elList.appendChild(wrap);
 }
 
@@ -710,6 +958,7 @@ function renderList(preferredId = visibleRows[selectedIndex]?.dataset.projectId)
     index = visibleRows.findIndex((row) => row.dataset.projectId === defaultId);
   }
   selectRow(Math.max(index, 0), false);
+  updateBatchBar();
 }
 
 function renderRows(panelState: PanelState) {
@@ -898,6 +1147,47 @@ elAddBtn.addEventListener('click', () => {
 elRefresh.addEventListener('click', () => post({ type: 'refresh' }));
 elCreateGroupBtn.addEventListener('click', () => post({ type: 'createGroup' }));
 
+elBatchSelectAll.addEventListener('click', () => {
+  const visibleIds = getVisibleUniqueProjectIds();
+  const allSelected = visibleIds.length > 0 && visibleIds.every((id) => selectedProjectIds.has(id));
+  if (allSelected) {
+    for (const id of visibleIds) selectedProjectIds.delete(id);
+  } else {
+    for (const id of visibleIds) selectedProjectIds.add(id);
+  }
+  syncCheckedRows();
+});
+
+elBatchPin.addEventListener('click', () => {
+  if (selectedProjectIds.size === 0) return;
+  post({ type: 'batchPin', projectIds: Array.from(selectedProjectIds), pinned: true });
+});
+
+elBatchUnpin.addEventListener('click', () => {
+  if (selectedProjectIds.size === 0) return;
+  post({ type: 'batchPin', projectIds: Array.from(selectedProjectIds), pinned: false });
+});
+
+elBatchMove.addEventListener('click', () => {
+  if (selectedProjectIds.size === 0) return;
+  post({ type: 'batchMoveToGroup', projectIds: Array.from(selectedProjectIds) });
+});
+
+elBatchRemove.addEventListener('click', () => {
+  if (selectedProjectIds.size === 0) return;
+  const projectIds = Array.from(selectedProjectIds);
+  selectedProjectIds.clear();
+  selectionAnchorIndex = -1;
+  syncCheckedRows();
+  post({ type: 'batchRemove', projectIds });
+});
+
+elBatchClear.addEventListener('click', () => {
+  selectedProjectIds.clear();
+  selectionAnchorIndex = -1;
+  syncCheckedRows();
+});
+
 for (const btn of document.querySelectorAll<HTMLElement>('[data-host-action]')) {
   btn.addEventListener('click', () => {
     post({ type: btn.dataset.hostAction });
@@ -990,7 +1280,11 @@ document.addEventListener('keydown', (e) => {
 
   if (e.key === 'Escape') {
     e.preventDefault();
-    if (elSearch.value.length > 0) {
+    if (selectedProjectIds.size > 0) {
+      selectedProjectIds.clear();
+      selectionAnchorIndex = -1;
+      syncCheckedRows();
+    } else if (elSearch.value.length > 0) {
       elSearch.value = '';
       selectedIndex = -1;
       renderList();
@@ -1005,7 +1299,14 @@ window.addEventListener('message', (event) => {
   const msg = event.data;
   if (!msg || typeof msg !== 'object') return;
   if (msg.type === 'state') {
-    panelState = msg.state;
+    const nextState: PanelState = msg.state;
+    panelState = nextState;
+    const validIds = new Set(nextState.projects.map((p) => p.id));
+    for (const id of Array.from(selectedProjectIds)) {
+      if (!validIds.has(id)) {
+        selectedProjectIds.delete(id);
+      }
+    }
     renderAll(msg.preferredFocusId);
     if (msg.focusSearch) {
       elSearch.focus();

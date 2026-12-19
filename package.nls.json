@@ -34,6 +34,8 @@
   "cmd.revealInOS.title": "Reveal in File Explorer / Finder",
   "cmd.copyPath.title": "Copy Project Path",
   "cmd.openTerminal.title": "Open in Integrated Terminal",
+  "cmd.manageScanRoots.title": "Manage Scan Folders...",
+  "cmd.restoreHiddenDiscovered.title": "Restore Hidden Discovered Projects...",
   "cmd.exportJson.title": "Export Projects JSON...",
   "cmd.importJson.title": "Import Projects JSON...",
   "cfg.scanRoots.desc": "Parent directories to automatically scan for Git repositories and project folders (supports ~).",

@@ -3,7 +3,7 @@
   "displayName": "%ext.displayName%",
   "description": "%ext.description%",
   "icon": "resources/marketplace-icon.png",
-  "version": "0.1.3",
+  "version": "0.2.0",
   "publisher": "hjl0903",
   "license": "MIT",
   "repository": {
@@ -225,6 +225,18 @@
         "title": "%cmd.openTerminal.title%",
         "category": "%ext.displayName%",
         "icon": "$(terminal)"
+      },
+      {
+        "command": "projectSwitcher.manageScanRoots",
+        "title": "%cmd.manageScanRoots.title%",
+        "category": "%ext.displayName%",
+        "icon": "$(search)"
+      },
+      {
+        "command": "projectSwitcher.restoreHiddenDiscovered",
+        "title": "%cmd.restoreHiddenDiscovered.title%",
+        "category": "%ext.displayName%",
+        "icon": "$(eye)"
       },
       {
         "command": "projectSwitcher.exportJson",

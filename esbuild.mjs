@@ -19,6 +19,10 @@ const targets = [
     target: 'es2022',
     outfile: 'dist/webview/switcherPanelClient.js',
   },
+  {
+    entryPoints: ['src/vscode/switcherPanel.css'],
+    outfile: 'dist/webview/switcherPanel.css',
+  },
 ];
 
 await Promise.all(targets.map(async (target) => {
