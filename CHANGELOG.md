@@ -2,6 +2,22 @@
 
 All notable changes to **ProjDeck** are documented in this file.
 
+## [0.3.0] - 2026-12-28
+
+### Added
+- **Open Folder in Current Window**: added **ProjDeck: Open Folder in Current Window...** command, a mode-aware **Open Local Folder** button in the QuickPick header, a sidebar action in the ProjDeck Panel, a status bar tooltip shortcut, and an instant browse fallback when search has no matching project. Newly opened folders are recorded in local **Recent** history without cluttering your synced Saved list.
+- **Direct local path open**: paste or type any existing local directory or `.code-workspace` path (including `~/...`, `file://`, or quoted paths) directly into the QuickPick or Panel search box to open it immediately in the current window (`Enter`), opposite window (`Cmd/Ctrl+Enter`), or attach to the current workspace (`Alt+Enter`).
+- **Undo project removal**: removing single or multiple projects from QuickPick, Panel, or the Command Palette now shows a non-blocking **Undo** notification that restores saved metadata (alias, pin, group), recent history, and hidden discovery state.
+- **Async missing-path detection**: local project paths are checked asynchronously with short-TTL caching (never blocking UI open). Missing paths display a subtle **Missing** badge in QuickPick and Panel, along with a one-click **Prune Missing** bar in the Panel.
+- **Smart scan folder suggestions**: **ProjDeck: Manage Scan Folders...** automatically detects common existing code directories under your home folder (e.g. `~/Projects`, `~/Code`, `~/Workspace`, `~/dev`) for one-click adding and scanning.
+- **Panel keyboard & state polish**: added `Alt+M` (`⌥M` on macOS) to toggle between **This Window** and **New Window** modes, and preserved the Panel search query across tab switches.
+
+### Changed
+- **Clearer current-window visual cues**: QuickPick titles and placeholders explicitly state the active `Enter` window mode, QuickPick row buttons place **Switch in Current Window** first (ahead of **Open in New Window**) to prevent accidental new-window clicks, and Panel rows show an explicit primary mode button (**This Window** / **New Window**) on hover alongside secondary icons.
+
+### Compatibility
+- Storage schema remains `version: 1` for full Settings Sync compatibility with v0.1.x and v0.2.x installations.
+
 ## [0.2.0] - 2026-12-19
 
 ### Added

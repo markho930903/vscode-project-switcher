@@ -35,6 +35,7 @@ export class ProjectStatusBar implements vscode.Disposable {
     md.isTrusted = {
       enabledCommands: [
         'projectSwitcher.quickSwitch',
+        'projectSwitcher.openFolderInCurrentWindow',
         'projectSwitcher.quickOpenInNewWindow',
         'projectSwitcher.switchPrevious',
         'projectSwitcher.addProject',
@@ -48,6 +49,7 @@ export class ProjectStatusBar implements vscode.Disposable {
 
     md.appendMarkdown(
       `[$(arrow-swap) ${vscode.l10n.t('Quick Switch')} (${quickShortcut})](command:projectSwitcher.quickSwitch)` +
+        ` · [$(folder-opened) ${vscode.l10n.t('Open Folder')}](command:projectSwitcher.openFolderInCurrentWindow)` +
         ` · [$(empty-window) ${vscode.l10n.t('New Window')} (${newWindowShortcut})](command:projectSwitcher.quickOpenInNewWindow)` +
         ` · [$(history) ${vscode.l10n.t('Previous')}](command:projectSwitcher.switchPrevious)` +
         ` · [$(new-folder) ${vscode.l10n.t('Add')}](command:projectSwitcher.addProject)`

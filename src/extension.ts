@@ -3,7 +3,8 @@ import os from 'node:os';
 import * as vscode from 'vscode';
 import { FocusIntentStore } from './core/focus.js';
 import { GitBranchCache } from './core/git.js';
-import { makeProjectId, toStoredPath } from './core/paths.js';
+import { detectSuggestedScanRoots, PathExistenceCache } from './core/localCheck.js';
+import { formatShortPath, inferProjectKind, inferProjectName, makeProjectId, toStoredPath } from './core/paths.js';
 import { scanProjectRoots } from './core/scanner.js';
 import { ProjectStore, SYNCED_STORE_KEY } from './core/store.js';
 import type { ProjectGroup, ResolvedProject } from './core/types.js';
@@ -69,6 +70,7 @@ export function activate(context: vscode.ExtensionContext): void {
   );
   const focusStore = new FocusIntentStore(context.globalState);
   const gitCache = new GitBranchCache();
+  const existenceCache = new PathExistenceCache();
 
   const statusBar = new ProjectStatusBar(store, gitCache, getConfig);
 
@@ -113,6 +115,7 @@ export function activate(context: vscode.ExtensionContext): void {
     activeScan = scan;
     if (invalidateGit) {
       gitCache.invalidate();
+      existenceCache.invalidate();
     }
     const cfg = getConfig();
     if (cfg.scanRoots.length === 0) {
@@ -258,6 +261,47 @@ export function activate(context: vscode.ExtensionContext): void {
     }
   };
 
+  const openFolderInCurrentWindow = async () => {
+    const uris = await vscode.window.showOpenDialog({
+      canSelectFiles: false,
+      canSelectFolders: true,
+      canSelectMany: false,
+      openLabel: vscode.l10n.t('Open in This Window'),
+      title: vscode.l10n.t('Open Folder in Current Window'),
+    });
+    if (!uris || uris.length === 0) {
+      return;
+    }
+    const rawUri = uris[0].toString();
+    const storedPath = toStoredPath(rawUri, homeDir);
+    if (!storedPath) {
+      return;
+    }
+    const id = makeProjectId(storedPath);
+    store.reloadFromAdapters();
+    const snapshot = store.getSnapshot(getActiveWorkspaceEntries());
+    const existing =
+      snapshot.current.find((p) => p.id === id) ??
+      snapshot.allFlatRecent.find((p) => p.id === id);
+    const name = inferProjectName(storedPath);
+    const resolved: ResolvedProject = existing ?? {
+      id,
+      storedPath,
+      resolvedPath: uris[0].fsPath,
+      shortPath: formatShortPath(storedPath, homeDir),
+      name,
+      displayName: name,
+      kind: inferProjectKind(storedPath),
+      pinned: false,
+      saved: false,
+      source: 'recent',
+      isCurrent: false,
+      isAttached: false,
+    };
+    await switchInCurrentWindow(resolved, store, focusStore, getConfig());
+    refreshUI();
+  };
+
   const openFolderInNewWindow = async () => {
     const uris = await vscode.window.showOpenDialog({
       canSelectFiles: false,
@@ -278,6 +322,35 @@ export function activate(context: vscode.ExtensionContext): void {
     }
   };
 
+  const removeProjectsWithUndo = async (projects: ResolvedProject[]): Promise<void> => {
+    if (projects.length === 0) {
+      return;
+    }
+    const backup = await store.removeProjectsWithBackup(projects.map((p) => p.id));
+    refreshUI();
+
+    const hadChanges =
+      backup.saved.length > 0 ||
+      backup.recent.length > 0 ||
+      backup.addedHiddenDiscoveredIds.length > 0;
+    if (!hadChanges) {
+      return;
+    }
+
+    const undoLabel = vscode.l10n.t('Undo');
+    const message =
+      projects.length === 1
+        ? vscode.l10n.t('Removed "{0}" from list.', projects[0].displayName)
+        : vscode.l10n.t('Removed {0} projects from list.', projects.length);
+
+    void vscode.window.showInformationMessage(message, undoLabel).then(async (choice) => {
+      if (choice === undoLabel) {
+        await store.restoreRemovedProjects(backup);
+        refreshUI();
+      }
+    });
+  };
+
   const openQuickPick = (mode: 'currentWindow' | 'newWindow') =>
     showProjectQuickPick(
       store,
@@ -286,19 +359,21 @@ export function activate(context: vscode.ExtensionContext): void {
       homeDir,
       {
         onAddProject: (fromQuickPick) => addProjectFolder({ fromQuickPick }),
+        onOpenFolderInCurrentWindow: openFolderInCurrentWindow,
         onOpenFolderInNewWindow: openFolderInNewWindow,
         onRefresh: () => runScan(true),
         onChanged: refreshUI,
         onOpenFullPanel: (panelMode) => switcherPanel.show(panelMode),
         onRenameAlias: renameProjectAlias,
         onMoveToGroup: (project) => moveProjectsToGroup([project]),
+        onRemoveProject: (project) => removeProjectsWithUndo([project]),
         onRevealInOS: revealProjectInOS,
         onOpenTerminal: openProjectTerminal,
         onCopyPath: copyProjectPath,
         onCreateGroup: createGroupInteractive,
         onManageScanRoots: manageScanRootsInteractive,
       },
-      { mode, focusStore }
+      { mode, focusStore, existenceCache }
     );
 
   const renameProjectAlias = async (project: ResolvedProject): Promise<void> => {
@@ -415,6 +490,7 @@ export function activate(context: vscode.ExtensionContext): void {
         return true;
       }
     });
+    existenceCache.invalidate();
     refreshUI();
     if (skipped) {
       void vscode.window.showWarningMessage(
@@ -464,7 +540,7 @@ export function activate(context: vscode.ExtensionContext): void {
 
   const manageScanRootsInteractive = async (): Promise<void> => {
     type ScanItem = vscode.QuickPickItem & {
-      action?: 'add' | 'settings';
+      action?: 'add' | 'addSuggested' | 'settings';
       rootValue?: string;
     };
 
@@ -483,6 +559,9 @@ export function activate(context: vscode.ExtensionContext): void {
     const qp = vscode.window.createQuickPick<ScanItem>();
     qp.title = vscode.l10n.t('Manage Scan Folders');
     qp.placeholder = vscode.l10n.t('Add or remove directories for automatic project discovery');
+
+    let suggestedRoots: string[] = [];
+    let isClosed = false;
 
     const render = () => {
       const roots = getConfig().scanRoots;
@@ -506,6 +585,20 @@ export function activate(context: vscode.ExtensionContext): void {
           });
         }
       }
+      if (suggestedRoots.length > 0) {
+        items.push({
+          label: vscode.l10n.t('Suggested Scan Folders'),
+          kind: vscode.QuickPickItemKind.Separator,
+        });
+        for (const suggested of suggestedRoots) {
+          items.push({
+            label: `$(add) ${suggested}`,
+            description: vscode.l10n.t('Detected on disk · Click to add and scan'),
+            action: 'addSuggested',
+            rootValue: suggested,
+          });
+        }
+      }
       items.push(
         { label: '', kind: vscode.QuickPickItemKind.Separator },
         {
@@ -516,8 +609,18 @@ export function activate(context: vscode.ExtensionContext): void {
       qp.items = items;
     };
 
+    const refreshSuggestions = async () => {
+      const detected = await detectSuggestedScanRoots(homeDir, getConfig().scanRoots);
+      if (isClosed) {
+        return;
+      }
+      suggestedRoots = detected;
+      render();
+    };
+
     await new Promise<void>((resolve) => {
       qp.onDidHide(() => {
+        isClosed = true;
         qp.dispose();
         resolve();
       });
@@ -528,7 +631,7 @@ export function activate(context: vscode.ExtensionContext): void {
         }
         const nextRoots = getConfig().scanRoots.filter((r) => r !== rootValue);
         await updateRoots(nextRoots);
-        render();
+        await refreshSuggestions();
       });
       qp.onDidAccept(async () => {
         const picked = qp.selectedItems[0];
@@ -541,6 +644,17 @@ export function activate(context: vscode.ExtensionContext): void {
             'workbench.action.openSettings',
             'projectSwitcher.scanRoots'
           );
+          return;
+        }
+        if (picked.action === 'addSuggested' && picked.rootValue) {
+          const current = getConfig().scanRoots;
+          if (!current.includes(picked.rootValue)) {
+            await updateRoots([...current, picked.rootValue]);
+            void vscode.window.showInformationMessage(
+              vscode.l10n.t('Added {0} scan folder(s).', 1)
+            );
+          }
+          await refreshSuggestions();
           return;
         }
         if (picked.action === 'add') {
@@ -577,6 +691,7 @@ export function activate(context: vscode.ExtensionContext): void {
       });
       render();
       qp.show();
+      void refreshSuggestions();
     });
   };
 
@@ -677,12 +792,14 @@ export function activate(context: vscode.ExtensionContext): void {
     context.extensionUri,
     store,
     gitCache,
+    existenceCache,
     getConfig,
     homeDir,
     focusStore,
     {
       onAddProject: (opts) => addProjectFolder(opts),
       onAddWorkspaceFile: addWorkspaceFile,
+      onOpenFolderInCurrentWindow: openFolderInCurrentWindow,
       onOpenFolderInNewWindow: openFolderInNewWindow,
       onRefresh: async () => {
         store.reloadFromAdapters();
@@ -691,6 +808,7 @@ export function activate(context: vscode.ExtensionContext): void {
       onChanged: refreshUI,
       onRenameAlias: renameProjectAlias,
       onMoveProjectsToGroup: moveProjectsToGroup,
+      onRemoveProjects: removeProjectsWithUndo,
       onRevealInOS: revealProjectInOS,
       onOpenTerminal: openProjectTerminal,
       onCopyPath: copyProjectPath,
@@ -771,6 +889,10 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand(
       'projectSwitcher.quickPickToggleAttach',
       triggerQuickPickToggleAttach
+    ),
+    vscode.commands.registerCommand(
+      'projectSwitcher.openFolderInCurrentWindow',
+      openFolderInCurrentWindow
     ),
     vscode.commands.registerCommand('projectSwitcher.openFolderInNewWindow', openFolderInNewWindow),
     vscode.commands.registerCommand('projectSwitcher.openEmptyNewWindow', openEmptyNewWindow),
@@ -879,11 +1001,7 @@ export function activate(context: vscode.ExtensionContext): void {
       'projectSwitcher.removeProject',
       async (arg?: unknown, selected?: unknown) => {
         const projects = await pickProjects(arg, selected);
-        if (projects.length === 0) {
-          return;
-        }
-        await store.removeProjects(projects.map((p) => p.id));
-        refreshUI();
+        await removeProjectsWithUndo(projects);
       }
     ),
     vscode.commands.registerCommand('projectSwitcher.createGroup', () => createGroupInteractive()),

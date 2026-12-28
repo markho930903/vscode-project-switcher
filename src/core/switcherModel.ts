@@ -36,6 +36,7 @@ export interface PanelProjectItem {
   lastOpenedAt?: number;
   addedAt?: number;
   branch?: string;
+  missing?: boolean;
   avatar: ProjectAvatar;
 }
 
@@ -74,6 +75,7 @@ export interface PanelState {
   showGitBranch: boolean;
   hiddenDiscoveredCount: number;
   scanRootsCount: number;
+  missingCount: number;
 }
 
 export type HighlightRange = [number, number];
@@ -126,6 +128,7 @@ export interface BuildPanelStateOptions {
   previousProjectId?: string;
   hiddenDiscoveredCount?: number;
   scanRootsCount?: number;
+  missingProjectIds?: ReadonlySet<string>;
 }
 
 const IDEA_AVATAR_GRADIENTS: readonly [string, string][] = [
@@ -448,7 +451,8 @@ export function filterAndRankProjects(
 function toPanelProjectItem(
   project: ResolvedProject,
   branchByProjectId: ReadonlyMap<string, string>,
-  showGitBranch: boolean
+  showGitBranch: boolean,
+  missingProjectIds?: ReadonlySet<string>
 ): PanelProjectItem {
   return {
     id: project.id,
@@ -467,6 +471,7 @@ function toPanelProjectItem(
     lastOpenedAt: project.lastOpenedAt,
     addedAt: project.addedAt,
     branch: showGitBranch ? branchByProjectId.get(project.id) : undefined,
+    missing: Boolean(missingProjectIds?.has(project.id)),
     avatar: computeProjectAvatar(project.id, project.displayName),
   };
 }
@@ -498,7 +503,7 @@ export function buildPanelState(
   options: BuildPanelStateOptions
 ): PanelState {
   const projects = collectSnapshotProjects(snapshot).map((p) =>
-    toPanelProjectItem(p, branchByProjectId, options.showGitBranch)
+    toPanelProjectItem(p, branchByProjectId, options.showGitBranch, options.missingProjectIds)
   );
   const projectIds = new Set(projects.map((p) => p.id));
 
@@ -596,5 +601,6 @@ export function buildPanelState(
     showGitBranch: options.showGitBranch,
     hiddenDiscoveredCount: options.hiddenDiscoveredCount ?? 0,
     scanRootsCount: options.scanRootsCount ?? 0,
+    missingCount: projects.filter((p) => p.missing).length,
   };
 }

@@ -31,6 +31,7 @@
   --idea-active-text: #6AAB73;
   --idea-attached-text: #6897EC;
   --idea-pin-color: #E5A93C;
+  --idea-warning: #E5A93C;
   --idea-danger: #F75464;
   --idea-kbd-bg: #2B2D30;
   --idea-kbd-border: #43454A;
@@ -65,6 +66,7 @@ body.vscode-light {
   --idea-active-text: #24783C;
   --idea-attached-text: #2052C7;
   --idea-pin-color: #C97D0C;
+  --idea-warning: #C97D0C;
   --idea-danger: #DB3B4B;
   --idea-kbd-bg: #F2F4F8;
   --idea-kbd-border: #D3D6DF;
@@ -863,6 +865,24 @@ button {
   opacity: 1;
 }
 
+/* Missing Path Notice Bar */
+.missing-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 16px;
+  border-bottom: 1px solid var(--idea-border);
+  background: color-mix(in srgb, var(--idea-warning) 12%, var(--idea-sidebar-bg));
+  flex-wrap: wrap;
+}
+
+.missing-bar-text {
+  font-size: var(--idea-text-caption);
+  font-weight: 500;
+  color: var(--idea-warning);
+}
+
 /* Batch Action Bar */
 .batch-bar {
   display: flex;
@@ -1027,6 +1047,25 @@ button {
   color: var(--idea-attached-text);
 }
 
+.row-status.is-missing {
+  color: var(--idea-warning);
+}
+
+.project-row.is-missing .row-title,
+.project-row.is-missing .row-path {
+  opacity: 0.72;
+}
+
+.project-row.is-direct-path {
+  border: 1px dashed color-mix(in srgb, var(--idea-accent) 55%, var(--idea-border));
+  background: color-mix(in srgb, var(--idea-accent) 8%, var(--idea-bg));
+}
+
+.project-row.is-direct-path.is-selected {
+  background: var(--idea-row-selected);
+  border-color: var(--idea-accent);
+}
+
 .row-pin-icon {
   color: var(--idea-pin-color);
   display: inline-flex;
@@ -1086,6 +1125,26 @@ button {
   .row-quick-actions {
     opacity: 1;
   }
+}
+
+.row-primary-btn {
+  height: 24px;
+  padding: 0 9px;
+  border-radius: 5px;
+  background: var(--idea-accent);
+  color: var(--idea-accent-fg);
+  font-size: var(--idea-text-caption);
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+  margin-right: 2px;
+  transition: background-color 120ms var(--idea-ease);
+}
+
+.row-primary-btn:hover {
+  background: var(--idea-accent-hover);
 }
 
 .row-action-btn {

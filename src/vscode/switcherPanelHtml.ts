@@ -19,6 +19,7 @@ export interface PanelI18n {
   addProjectToGroup: string;
   manageScanRoots: string;
   restoreHidden: string;
+  openFolderInCurrentWindow: string;
   openFolderInNewWindow: string;
   openEmptyNewWindow: string;
   addWorkspaceFile: string;
@@ -33,6 +34,10 @@ export interface PanelI18n {
   noOpenProjectHint: string;
   active: string;
   attached: string;
+  missing: string;
+  missingProjectsBanner: string;
+  openLocalPath: string;
+  directPathHint: string;
   switchInCurrentWindow: string;
   openInNewWindow: string;
   attach: string;
@@ -70,6 +75,7 @@ export interface PanelI18n {
   openHint: string;
   oppositeHint: string;
   attachHint: string;
+  toggleModeHint: string;
   closeHint: string;
 }
 
@@ -137,6 +143,10 @@ export function buildSwitcherPanelHtml(options: SwitcherPanelHtmlOptions): strin
           <span class="scope-icon"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5L13.8 13.8"/></svg></span>
           <span class="scope-label">${escapeHtml(i18n.manageScanRoots)}</span>
         </button>
+        <button type="button" class="sidebar-action-btn" data-host-action="openFolderInCurrentWindow">
+          <span class="scope-icon"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M2 4.5a1.5 1.5 0 0 1 1.5-1.5h3l1.3 1.5H12.5A1.5 1.5 0 0 1 14 6v5.5a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 11.5z"/><path d="M8 7v3.5M6.3 8.8L8 7l1.7 1.8"/></svg></span>
+          <span class="scope-label">${escapeHtml(i18n.openFolderInCurrentWindow)}</span>
+        </button>
         <button type="button" class="sidebar-action-btn" data-host-action="openFolderInNewWindow">
           <span class="scope-icon"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M2 4.5a1.5 1.5 0 0 1 1.5-1.5h3l1.3 1.5H12.5A1.5 1.5 0 0 1 14 6v5.5a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 11.5z"/></svg></span>
           <span class="scope-label">${escapeHtml(i18n.openFolderInNewWindow)}</span>
@@ -200,6 +210,11 @@ export function buildSwitcherPanelHtml(options: SwitcherPanelHtmlOptions): strin
         </div>
       </div>
 
+      <div class="missing-bar" id="missing-bar" role="status" hidden>
+        <span class="missing-bar-text" id="missing-bar-text"></span>
+        <button type="button" class="batch-btn" id="btn-missing-prune">${escapeHtml(i18n.pruneMissing)}</button>
+      </div>
+
       <div class="batch-bar" id="batch-bar" role="toolbar" aria-label="${escapeHtml(i18n.selectedCount)}" hidden>
         <div class="batch-bar-left">
           <span class="batch-count" id="batch-count"></span>
@@ -222,6 +237,7 @@ export function buildSwitcherPanelHtml(options: SwitcherPanelHtmlOptions): strin
           <span class="shortcut-item"><kbd>↵</kbd> ${escapeHtml(i18n.openHint)}</span>
           <span class="shortcut-item"><kbd>${platform === 'darwin' ? '⌘' : 'Ctrl+'}</kbd><kbd>↵</kbd> ${escapeHtml(i18n.oppositeHint)}</span>
           <span class="shortcut-item"><kbd>${platform === 'darwin' ? '⌥' : 'Alt+'}</kbd><kbd>↵</kbd> ${escapeHtml(i18n.attachHint)}</span>
+          <span class="shortcut-item"><kbd>${platform === 'darwin' ? '⌥' : 'Alt+'}</kbd><kbd>M</kbd> ${escapeHtml(i18n.toggleModeHint)}</span>
           <span class="shortcut-item"><kbd>Esc</kbd> ${escapeHtml(i18n.closeHint)}</span>
         </div>
       </footer>

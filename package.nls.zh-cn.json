@@ -7,6 +7,7 @@
   "cmd.quickOpenInNewWindow.title": "在新窗口打开项目...",
   "cmd.quickPickOpenAlternate.title": "快捷弹窗：在反向窗口打开当前选中项目",
   "cmd.quickPickToggleAttach.title": "快捷弹窗：附加或分离当前选中项目",
+  "cmd.openFolderInCurrentWindow.title": "在当前窗口打开本地目录...",
   "cmd.openFolderInNewWindow.title": "在新窗口打开本地目录...",
   "cmd.openEmptyNewWindow.title": "打开空白新窗口",
   "cmd.switchPrevious.title": "切换回上一个项目",

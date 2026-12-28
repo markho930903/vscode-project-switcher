@@ -2,8 +2,14 @@ import crypto from 'node:crypto';
 import * as vscode from 'vscode';
 import type { FocusIntentStore } from '../core/focus.js';
 import type { GitBranchCache } from '../core/git.js';
+import { PathExistenceCache, resolveLocalProjectCandidate } from '../core/localCheck.js';
 import type { ProjectStore } from '../core/store.js';
-import { buildPanelState, type SwitcherMode } from '../core/switcherModel.js';
+import {
+  buildPanelState,
+  computeProjectAvatar,
+  type PanelProjectItem,
+  type SwitcherMode,
+} from '../core/switcherModel.js';
 import type { ProjectGroup, ResolvedProject } from '../core/types.js';
 import type { ProjectSwitcherConfig } from './config.js';
 import {
@@ -21,11 +27,13 @@ import { buildSwitcherPanelHtml, type PanelI18n } from './switcherPanelHtml.js';
 export interface SwitcherPanelCallbacks {
   onAddProject: (opts?: { groupId?: string; fromQuickPick?: boolean }) => Promise<string | undefined>;
   onAddWorkspaceFile: () => Promise<void>;
+  onOpenFolderInCurrentWindow: () => Promise<void>;
   onOpenFolderInNewWindow: () => Promise<void>;
   onRefresh: () => Promise<void>;
   onChanged: () => void;
   onRenameAlias: (project: ResolvedProject) => Promise<void>;
   onMoveProjectsToGroup: (projects: ResolvedProject[]) => Promise<void>;
+  onRemoveProjects: (projects: ResolvedProject[]) => Promise<void>;
   onRevealInOS: (project: ResolvedProject) => Promise<void>;
   onOpenTerminal: (project: ResolvedProject) => Promise<void>;
   onCopyPath: (project: ResolvedProject) => Promise<void>;
@@ -41,6 +49,7 @@ export interface SwitcherPanelCallbacks {
 
 interface IncomingMessage {
   type?: string;
+  query?: string;
   projectId?: string;
   projectIds?: string[];
   groupId?: string;
@@ -56,12 +65,15 @@ export class ProjectSwitcherPanel implements vscode.Disposable {
   private preferredFocusId: string | undefined;
   private webviewReady = false;
   private branchGeneration = 0;
+  private pathCheckGeneration = 0;
   private projectIndex = new Map<string, ResolvedProject>();
+  private directPathCandidate: ResolvedProject | undefined;
 
   constructor(
     private readonly extensionUri: vscode.Uri,
     private readonly store: ProjectStore,
     private readonly gitCache: GitBranchCache,
+    private readonly existenceCache: PathExistenceCache,
     private readonly getConfig: () => ProjectSwitcherConfig,
     private readonly homeDir: string,
     private readonly focusStore: FocusIntentStore,
@@ -155,11 +167,21 @@ export class ProjectSwitcherPanel implements vscode.Disposable {
     this.projectIndex.clear();
     const cachedBranches = new Map<string, string>();
     const uncachedProjects = new Map<string, ResolvedProject>();
+    const missingProjectIds = new Set<string>();
+    const uncheckedLocalProjects = new Map<string, ResolvedProject>();
 
     const allResolved = [...snapshot.current, ...snapshot.allFlatRecent];
     for (const project of allResolved) {
       if (this.projectIndex.has(project.id)) continue;
       this.projectIndex.set(project.id, project);
+      if (project.kind !== 'remote') {
+        const exists = this.existenceCache.peek(project.resolvedPath);
+        if (exists === false) {
+          missingProjectIds.add(project.id);
+        } else if (!this.existenceCache.hasFresh(project.resolvedPath)) {
+          uncheckedLocalProjects.set(project.id, project);
+        }
+      }
       if (cfg.showGitBranch && (project.kind === 'folder' || project.kind === 'workspace')) {
         if (project.kind === 'folder') {
           const cached = this.gitCache.peekBranch(project.resolvedPath);
@@ -192,6 +214,7 @@ export class ProjectSwitcherPanel implements vscode.Disposable {
         previousProjectId: previousProject?.id,
         hiddenDiscoveredCount: this.store.getHiddenDiscoveredCount(),
         scanRootsCount: cfg.scanRoots.length,
+        missingProjectIds,
       }
     );
 
@@ -204,6 +227,35 @@ export class ProjectSwitcherPanel implements vscode.Disposable {
       focusSearch: Boolean(opts?.focusSearch),
       preferredFocusId,
     });
+
+    if (delivered && generation === this.branchGeneration && uncheckedLocalProjects.size > 0) {
+      void Promise.all(
+        Array.from(uncheckedLocalProjects.entries()).map(async ([id, project]) => {
+          const exists = await this.existenceCache.check(project.resolvedPath);
+          return [id, exists] as const;
+        })
+      ).then(async (results) => {
+        if (generation !== this.branchGeneration || this.panel !== panel || !this.webviewReady) {
+          return;
+        }
+        const nextMissing = new Set(missingProjectIds);
+        let changed = false;
+        for (const [id, exists] of results) {
+          if (exists === false && !nextMissing.has(id)) {
+            nextMissing.add(id);
+            changed = true;
+          } else if (exists === true && nextMissing.delete(id)) {
+            changed = true;
+          }
+        }
+        if (changed) {
+          await panel.webview.postMessage({
+            type: 'existenceUpdated',
+            missingIds: Array.from(nextMissing),
+          });
+        }
+      });
+    }
 
     if (delivered && generation === this.branchGeneration && uncachedProjects.size > 0) {
       const entries = Array.from(uncachedProjects.entries());
@@ -297,6 +349,41 @@ export class ProjectSwitcherPanel implements vscode.Disposable {
         await this.postState();
         return;
       }
+      case 'checkLocalPath': {
+        const query = typeof msg.query === 'string' ? msg.query.trim() : '';
+        const gen = ++this.pathCheckGeneration;
+        const candidate = query ? await resolveLocalProjectCandidate(query, this.homeDir) : undefined;
+        if (gen !== this.pathCheckGeneration || !this.panel || !this.webviewReady) {
+          return;
+        }
+        this.directPathCandidate = candidate;
+        const panelCandidate: PanelProjectItem | null = candidate
+          ? {
+              id: candidate.id,
+              name: candidate.name,
+              displayName: candidate.displayName,
+              shortPath: candidate.shortPath,
+              resolvedPath: candidate.resolvedPath,
+              kind: candidate.kind,
+              pinned: false,
+              source: candidate.source,
+              isCurrent: false,
+              isAttached: false,
+              avatar: computeProjectAvatar(candidate.id, candidate.displayName),
+            }
+          : null;
+        await this.panel.webview.postMessage({
+          type: 'localPathResolved',
+          query,
+          candidate: panelCandidate,
+        });
+        return;
+      }
+      case 'openFolderInCurrentWindow': {
+        this.panel?.dispose();
+        await this.callbacks.onOpenFolderInCurrentWindow();
+        return;
+      }
       case 'openFolderInNewWindow': {
         this.panel?.dispose();
         await this.callbacks.onOpenFolderInNewWindow();
@@ -378,8 +465,7 @@ export class ProjectSwitcherPanel implements vscode.Disposable {
         if (!projects.length) {
           return;
         }
-        await this.store.removeProjects(projects.map((p) => p.id));
-        this.callbacks.onChanged();
+        await this.callbacks.onRemoveProjects(projects);
         await this.postState();
         return;
       }
@@ -411,7 +497,10 @@ export class ProjectSwitcherPanel implements vscode.Disposable {
         break;
     }
 
-    const project = msg.projectId ? this.projectIndex.get(msg.projectId) : undefined;
+    const project = msg.projectId
+      ? (this.projectIndex.get(msg.projectId) ??
+        (this.directPathCandidate?.id === msg.projectId ? this.directPathCandidate : undefined))
+      : undefined;
     if (!project) {
       return;
     }
@@ -448,8 +537,7 @@ export class ProjectSwitcherPanel implements vscode.Disposable {
         return;
       }
       case 'removeProject': {
-        await this.store.removeProject(project.id);
-        this.callbacks.onChanged();
+        await this.callbacks.onRemoveProjects([project]);
         await this.postState();
         return;
       }
@@ -521,6 +609,7 @@ export class ProjectSwitcherPanel implements vscode.Disposable {
       addProjectToGroup: vscode.l10n.t('Add Project to Group'),
       manageScanRoots: vscode.l10n.t('Manage Scan Folders...'),
       restoreHidden: vscode.l10n.t('Restore Hidden'),
+      openFolderInCurrentWindow: vscode.l10n.t('Open Folder in Current Window...'),
       openFolderInNewWindow: vscode.l10n.t('Open Folder in New Window...'),
       openEmptyNewWindow: vscode.l10n.t('Open Empty New Window'),
       addWorkspaceFile: vscode.l10n.t('Add Workspace File...'),
@@ -535,6 +624,10 @@ export class ProjectSwitcherPanel implements vscode.Disposable {
       noOpenProjectHint: vscode.l10n.t('Choose a project from the list to open'),
       active: vscode.l10n.t('Active'),
       attached: vscode.l10n.t('Attached'),
+      missing: vscode.l10n.t('Missing'),
+      missingProjectsBanner: vscode.l10n.t('{0} project path(s) not found on disk'),
+      openLocalPath: vscode.l10n.t('Open Local Path'),
+      directPathHint: vscode.l10n.t('Direct local path · Recorded in Recent'),
       switchInCurrentWindow: vscode.l10n.t('Switch in Current Window'),
       openInNewWindow: vscode.l10n.t('Open in New Window'),
       attach: vscode.l10n.t('Attach to Current Workspace'),
@@ -572,6 +665,7 @@ export class ProjectSwitcherPanel implements vscode.Disposable {
       openHint: vscode.l10n.t('Open'),
       oppositeHint: vscode.l10n.t('Opposite Window'),
       attachHint: vscode.l10n.t('Attach'),
+      toggleModeHint: vscode.l10n.t('Toggle Mode'),
       closeHint: vscode.l10n.t('Close'),
     };
   }

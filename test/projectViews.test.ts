@@ -116,21 +116,46 @@ function setup(
 function createMockPicker() {
   const hideListeners: Array<() => void> = [];
   let triggerButton: ((button: { action: string }) => Promise<void> | void) | undefined;
+  let changeValue: ((value: string) => void) | undefined;
+  let acceptHandler: (() => Promise<void> | void) | undefined;
   return {
     title: '',
     placeholder: '',
     value: '',
     busy: false,
-    buttons: [] as unknown[],
-    items: [] as Array<{ project?: { id: string; name: string }; quickAction?: string }>,
-    activeItems: [] as Array<{ project?: { id: string; name: string }; quickAction?: string }>,
-    selectedItems: [] as Array<{ project?: { id: string; name: string }; quickAction?: string }>,
+    buttons: [] as Array<{ action?: string }>,
+    items: [] as Array<{
+      label?: string;
+      description?: string;
+      detail?: string;
+      alwaysShow?: boolean;
+      buttons?: Array<{ action?: string }>;
+      project?: { id: string; name: string; saved?: boolean };
+      isDirectPath?: boolean;
+      quickAction?: string;
+    }>,
+    activeItems: [] as Array<{
+      project?: { id: string; name: string };
+      isDirectPath?: boolean;
+      quickAction?: string;
+    }>,
+    selectedItems: [] as Array<{
+      project?: { id: string; name: string };
+      isDirectPath?: boolean;
+      quickAction?: string;
+    }>,
     hideCalls: 0,
     disposeCalls: 0,
     onDidTriggerButton(fn: typeof triggerButton) { triggerButton = fn; },
     async trigger(button: { action: string }) { await triggerButton?.(button); },
     onDidTriggerItemButton() {},
-    onDidAccept() {},
+    onDidChangeValue(fn: typeof changeValue) { changeValue = fn; },
+    emitValue(value: string) {
+      this.value = value;
+      changeValue?.(value);
+    },
+    onDidAccept(fn: typeof acceptHandler) { acceptHandler = fn; },
+    async accept() { await acceptHandler?.(); },
     onDidHide(fn: () => void) { hideListeners.push(fn); },
     hide() {
       this.hideCalls++;
@@ -235,15 +260,17 @@ it('opens highlighted project in opposite window on alternate shortcut and toggl
   assert.equal(setActiveQuickPickMode('newWindow'), false);
 
   await showProjectQuickPick(store, git, config, '/home', {} as QuickPickCallbacks);
-  assert.equal(picker.title, 'Switch Project');
+  assert.equal(picker.title, 'Switch Project · This Window');
+  assert.match(picker.placeholder, /Enter: This Window/);
   assert.match(picker.placeholder, /\+Enter: New Window/);
 
   assert.equal(toggleActiveQuickPickMode(), true);
   assert.equal(picker.title, 'Open Project in New Window');
-  assert.match(picker.placeholder, /\+Enter: Current Window/);
+  assert.match(picker.placeholder, /Enter: New Window/);
+  assert.match(picker.placeholder, /\+Enter: This Window/);
 
   assert.equal(setActiveQuickPickMode('currentWindow'), true);
-  assert.equal(picker.title, 'Switch Project');
+  assert.equal(picker.title, 'Switch Project · This Window');
 
   // Alternate open from currentWindow mode -> forceNewWindow: true
   await triggerQuickPickAlternateOpen();
@@ -426,4 +453,86 @@ it('displays Git branch for an active .code-workspace using its primary local fo
   await bar.update();
   const md = mainItem.tooltip as { text: string };
   assert.ok(md.text.includes('feat/live-watch'), `Expected branch in tooltip, got: ${md.text}`);
+  assert.ok(md.text.includes('command:projectSwitcher.openFolderInCurrentWindow'));
+});
+
+it('puts openCurrentWindow first on QuickPick rows, routes mode-aware openLocalFolder, and handles direct path & missing badges', async (t) => {
+  const existingDir = await fs.mkdtemp(path.join(os.tmpdir(), 'pd-qp-direct-'));
+  const missingDir = path.join(existingDir, 'gone-subdir');
+  t.after(() => fs.rm(existingDir, { recursive: true, force: true }));
+
+  const picker = createMockPicker();
+  let currentWindowCalls = 0;
+  let newWindowCalls = 0;
+  const { store, git, config, showProjectQuickPick, executedCommands } = setup({
+    createQuickPick: () => picker,
+  });
+  config.showGitBranch = false;
+  await store.saveProject(missingDir);
+
+  await showProjectQuickPick(store, git, config, '/home', {
+    onOpenFolderInCurrentWindow: async () => { currentWindowCalls++; },
+    onOpenFolderInNewWindow: async () => { newWindowCalls++; },
+  } as QuickPickCallbacks);
+
+  // Row inline button puts Switch in Current Window first (before Open in New Window)
+  const projRow = picker.items.find((item) => item.project?.name === 'gone-subdir');
+  assert.ok(projRow);
+  assert.equal(projRow.buttons?.[0]?.action, 'openCurrentWindow');
+  assert.equal(projRow.buttons?.[1]?.action, 'openNewWindow');
+
+  // Wait briefly for background existence check to mark missing project
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  const updatedMissingRow = picker.items.find((item) => item.project?.name === 'gone-subdir');
+  assert.ok(updatedMissingRow?.description?.includes('Missing'));
+
+  // Typing an unmatched query adds an alwaysShow browse fallback item
+  picker.emitValue('zzz-no-match-project');
+  const fallbackRow = picker.items.find(
+    (item) => item.alwaysShow && item.quickAction === 'openFolderCurrentWindow'
+  );
+  assert.ok(fallbackRow);
+
+  // Typing an existing local path inserts an alwaysShow direct-path item and opens in current window (Recent only)
+  picker.emitValue(existingDir);
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  const directRow = picker.items.find((item) => item.isDirectPath && item.alwaysShow);
+  assert.ok(directRow);
+  assert.equal(picker.activeItems[0], directRow);
+
+  picker.selectedItems = [directRow];
+  await picker.accept();
+  const openCmd = executedCommands.find((c) => c.command === 'vscode.openFolder');
+  assert.ok(openCmd);
+  assert.equal((openCmd.args[1] as { forceNewWindow?: boolean }).forceNewWindow, false);
+
+  // Direct-path project is recorded in Recent, not Saved
+  const snap = store.getSnapshot([]);
+  const openedRecord = snap.allFlatRecent.find((p) => p.resolvedPath === existingDir);
+  assert.ok(openedRecord);
+  assert.equal(openedRecord.saved, false);
+  assert.equal(openedRecord.source, 'recent');
+
+  // Mode-aware openLocalFolder header button routes to currentWindow vs newWindow callback
+  const picker2 = createMockPicker();
+  const ctx2 = setup({ createQuickPick: () => picker2 });
+  ctx2.config.showGitBranch = false;
+  await ctx2.showProjectQuickPick(ctx2.store, ctx2.git, ctx2.config, '/home', {
+    onOpenFolderInCurrentWindow: async () => { currentWindowCalls++; },
+    onOpenFolderInNewWindow: async () => { newWindowCalls++; },
+  } as QuickPickCallbacks);
+  await picker2.trigger({ action: 'openLocalFolder' });
+  assert.equal(currentWindowCalls, 1);
+  assert.equal(newWindowCalls, 0);
+
+  const picker3 = createMockPicker();
+  const ctx3 = setup({ createQuickPick: () => picker3 });
+  ctx3.config.showGitBranch = false;
+  await ctx3.showProjectQuickPick(ctx3.store, ctx3.git, ctx3.config, '/home', {
+    onOpenFolderInCurrentWindow: async () => { currentWindowCalls++; },
+    onOpenFolderInNewWindow: async () => { newWindowCalls++; },
+  } as QuickPickCallbacks, { mode: 'newWindow' });
+  await picker3.trigger({ action: 'openLocalFolder' });
+  assert.equal(currentWindowCalls, 1);
+  assert.equal(newWindowCalls, 1);
 });

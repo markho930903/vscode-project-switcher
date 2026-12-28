@@ -45,6 +45,13 @@ export interface ImportSummary {
   projectsAdded: number;
 }
 
+export interface RemovedProjectsBackup {
+  saved: ProjectRecord[];
+  recent: RecentRecord[];
+  previousId?: string;
+  addedHiddenDiscoveredIds: string[];
+}
+
 export class ProjectStore {
   private synced: SyncedStoreData;
   private recent: RecentStoreData;
@@ -337,8 +344,98 @@ export class ProjectStore {
   }
 
   async removeProjects(ids: readonly string[]): Promise<void> {
+    await this.removeProjectsWithBackup(ids);
+  }
+
+  async removeProjectsWithBackup(ids: readonly string[]): Promise<RemovedProjectsBackup> {
     this.reloadFromAdapters();
-    await this.removeRecords(new Set(ids), true);
+    const idSet = new Set(ids);
+    const removedSaved = this.synced.projects
+      .filter((p) => idSet.has(p.id))
+      .map((p) => ({ ...p }));
+    const removedRecent = this.recent.items
+      .filter((r) => idSet.has(r.id))
+      .map((r) => ({ ...r }));
+    const clearedPreviousId =
+      this.recent.previousId && idSet.has(this.recent.previousId)
+        ? this.recent.previousId
+        : undefined;
+    const prevHidden = new Set(this.recent.hiddenDiscoveredIds ?? []);
+    const addedHiddenDiscoveredIds: string[] = [];
+    for (const id of idSet) {
+      if (this.discovered.has(id) && !prevHidden.has(id)) {
+        addedHiddenDiscoveredIds.push(id);
+      }
+    }
+
+    await this.removeRecords(idSet, true);
+    return {
+      saved: removedSaved,
+      recent: removedRecent,
+      previousId: clearedPreviousId,
+      addedHiddenDiscoveredIds,
+    };
+  }
+
+  async restoreRemovedProjects(backup: RemovedProjectsBackup): Promise<number> {
+    this.reloadFromAdapters();
+    const restoredIds = new Set<string>();
+
+    let syncedChanged = false;
+    if (backup.saved.length > 0) {
+      const existingSaved = new Set(this.synced.projects.map((p) => p.id));
+      const validGroupIds = new Set(this.synced.groups.map((g) => g.id));
+      for (const record of backup.saved) {
+        if (!existingSaved.has(record.id)) {
+          this.synced.projects.push({
+            ...record,
+            groupId: record.groupId && validGroupIds.has(record.groupId) ? record.groupId : undefined,
+          });
+          existingSaved.add(record.id);
+          restoredIds.add(record.id);
+          syncedChanged = true;
+        }
+      }
+    }
+
+    let recentChanged = false;
+    if (backup.recent.length > 0) {
+      const existingRecent = new Set(this.recent.items.map((r) => r.id));
+      const toAdd: RecentRecord[] = [];
+      for (const item of backup.recent) {
+        if (!existingRecent.has(item.id)) {
+          toAdd.push({ ...item });
+          existingRecent.add(item.id);
+          restoredIds.add(item.id);
+        }
+      }
+      if (toAdd.length > 0) {
+        this.recent.items = [...this.recent.items, ...toAdd]
+          .sort((a, b) => b.lastOpenedAt - a.lastOpenedAt)
+          .slice(0, this.maxRecentItems);
+        recentChanged = true;
+      }
+    }
+
+    if (backup.previousId && !this.recent.previousId) {
+      this.recent.previousId = backup.previousId;
+      recentChanged = true;
+    }
+
+    if (backup.addedHiddenDiscoveredIds.length > 0 && this.recent.hiddenDiscoveredIds?.length) {
+      const toUnhide = new Set(backup.addedHiddenDiscoveredIds);
+      const nextHidden = this.recent.hiddenDiscoveredIds.filter((id) => !toUnhide.has(id));
+      if (nextHidden.length !== this.recent.hiddenDiscoveredIds.length) {
+        this.recent.hiddenDiscoveredIds = nextHidden.length > 0 ? nextHidden : undefined;
+        for (const id of backup.addedHiddenDiscoveredIds) {
+          restoredIds.add(id);
+        }
+        recentChanged = true;
+      }
+    }
+
+    await Promise.all([syncedChanged && this.saveSynced(), recentChanged && this.saveRecent()]);
+    return restoredIds.size;
   }
 
   private async removeRecords(ids: Set<string>, hideDiscovered: boolean): Promise<void> {

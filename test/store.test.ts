@@ -331,3 +331,48 @@ it('falls back to real open order even when an older project is pinned', async (
   assert.deepEqual(store.getPrimaryProject(active), snapshot.current[0]);
   assert.equal(store.getPreviousProject('/current', snapshot)?.id, '/new');
 });
+
+it('removes projects with backup and restores saved metadata, recent history, and hidden discoveries', async () => {
+  const adapter = createMemoryAdapter();
+  const store = new ProjectStore(adapter, adapter, '/home');
+  const group = await store.createGroup('Core');
+  await store.saveProject('/home/app', { alias: 'Main App', groupId: group.id, pinned: true }, 100);
+  await store.recordOpened('/home/app', 200);
+  await store.recordOpened('/home/other', 300);
+  store.setDiscovered([
+    { id: '~/auto', storedPath: '~/auto', name: 'auto', kind: 'folder' },
+  ]);
+
+  const backup = await store.removeProjectsWithBackup(['~/app', '~/auto']);
+  assert.equal(backup.saved.length, 1);
+  assert.equal(backup.recent.length, 1);
+  assert.equal(backup.previousId, '~/app');
+  assert.deepEqual(backup.addedHiddenDiscoveredIds, ['~/auto']);
+
+  const afterRemove = store.getSnapshot([]);
+  assert.equal(afterRemove.allFlatRecent.some((p) => p.id === '~/app'), false);
+  assert.equal(afterRemove.discovered.some((p) => p.id === '~/auto'), false);
+  assert.equal(store.getHiddenDiscoveredCount(), 1);
+
+  const restoredCount = await store.restoreRemovedProjects(backup);
+  assert.equal(restoredCount, 2);
+  assert.equal(store.getHiddenDiscoveredCount(), 0);
+
+  const afterRestore = store.getSnapshot([]);
+  const restoredApp = afterRestore.allFlatRecent.find((p) => p.id === '~/app');
+  assert.ok(restoredApp);
+  assert.equal(restoredApp.alias, 'Main App');
+  assert.equal(restoredApp.pinned, true);
+  assert.equal(restoredApp.groupId, group.id);
+  assert.equal(restoredApp.lastOpenedAt, 200);
+  assert.equal(afterRestore.discovered.some((p) => p.id === '~/auto'), true);
+  assert.equal(store.getPreviousProject('/home/other', afterRestore)?.id, '~/app');
+
+  // If the group was deleted before undo, restored project falls back to ungrouped cleanly
+  const backup2 = await store.removeProjectsWithBackup(['~/app']);
+  await store.deleteGroup(group.id);
+  await store.restoreRemovedProjects(backup2);
+  const restoredUngrouped = store.getSnapshot([]).allFlatRecent.find((p) => p.id === '~/app');
+  assert.ok(restoredUngrouped);
+  assert.equal(restoredUngrouped.groupId, undefined);
+});

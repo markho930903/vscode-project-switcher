@@ -14,12 +14,13 @@ import type { PanelI18n } from './switcherPanelHtml.js';
 interface UiState {
   scope?: SwitcherScope;
   sort?: 'name' | 'recent';
+  query?: string;
   collapsedSections?: string[];
 }
 
 declare function acquireVsCodeApi(): {
   getState(): UiState | undefined;
-  setState(state: UiState): void;
+  setState?(state: UiState): void;
   postMessage(message: object): void;
 };
 
@@ -40,6 +41,7 @@ const visibleRows: HTMLElement[] = [];
 let selectedIndex = -1;
 let menuProjectId: string | null = null;
 let isBusy = false;
+let localPathCandidate: { query: string; project: PanelProjectItem } | null = null;
 const selectedProjectIds = new Set<string>();
 let selectionAnchorIndex = -1;
 let dragState:
@@ -59,6 +61,9 @@ const elSortSwitch = document.getElementById('sort-switch')!;
 const elScopeHeading = document.getElementById('scope-heading')!;
 const elScopeTotal = document.getElementById('scope-total')!;
 const elCollapseToggle = document.getElementById('btn-collapse-toggle')!;
+const elMissingBar = document.getElementById('missing-bar')!;
+const elMissingBarText = document.getElementById('missing-bar-text')!;
+const elMissingPrune = document.getElementById('btn-missing-prune')!;
 const elBatchBar = document.getElementById('batch-bar')!;
 const elBatchCount = document.getElementById('batch-count')!;
 const elBatchSelectAll = document.getElementById('btn-batch-select-all') as HTMLButtonElement;
@@ -80,12 +85,57 @@ const elMenu = document.getElementById('context-menu') as HTMLElement & {
 const SUPPORTS_POPOVER = Object.hasOwn(HTMLElement.prototype, 'popover');
 const SUPPORTS_ANCHOR = typeof CSS !== 'undefined' && typeof CSS.supports === 'function' && CSS.supports('position-area: block-end');
 
+if (persisted.query) {
+  elSearch.value = persisted.query;
+}
+
 function saveUiState() {
-  vscode.setState({
+  vscode.setState?.({
     scope: currentScope,
     sort: currentSort,
+    query: elSearch.value,
     collapsedSections: Array.from(collapsedSections),
   });
+}
+
+function looksLikeLocalPath(raw: string): boolean {
+  let trimmed = raw.trim();
+  if (
+    trimmed.length >= 2 &&
+    ((trimmed.startsWith('"') && trimmed.endsWith('"')) ||
+      (trimmed.startsWith("'") && trimmed.endsWith("'")))
+  ) {
+    trimmed = trimmed.slice(1, -1).trim();
+  }
+  if (!trimmed) return false;
+  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(trimmed)) {
+    return trimmed.toLowerCase().startsWith('file://');
+  }
+  return (
+    trimmed === '~' ||
+    trimmed.startsWith('~/') ||
+    trimmed.startsWith('~\\') ||
+    trimmed.startsWith('/') ||
+    trimmed.startsWith('\\\\') ||
+    /^[a-zA-Z]:[\\/]/.test(trimmed)
+  );
+}
+
+function requestLocalPathCheck(query: string) {
+  const trimmed = query.trim();
+  if (!looksLikeLocalPath(trimmed)) {
+    localPathCandidate = null;
+    return;
+  }
+  post({ type: 'checkLocalPath', query: trimmed });
+}
+
+function updateMissingBar() {
+  const count = panelState ? panelState.projects.filter((p) => p.missing).length : 0;
+  elMissingBar.hidden = count <= 0;
+  if (count > 0) {
+    elMissingBarText.textContent = formatTpl(I18N.missingProjectsBanner, count);
+  }
 }
 
 function post(msg: object) {
@@ -266,6 +316,7 @@ function getVisibleUniqueProjectIds(): string[] {
   const seen = new Set<string>();
   const ids: string[] = [];
   for (const row of visibleRows) {
+    if (row.dataset.directPath === 'true') continue;
     const id = row.dataset.projectId;
     if (id && !seen.has(id)) {
       seen.add(id);
@@ -653,12 +704,113 @@ function showProjectMenu(
   }
 }
 
+function buildDirectPathRow(p: PanelProjectItem) {
+  const row = document.createElement('div');
+  const rowIndex = visibleRows.push(row) - 1;
+  row.className = 'project-row is-direct-path';
+  row.setAttribute('role', 'option');
+  row.setAttribute('aria-selected', 'false');
+  row.dataset.projectId = p.id;
+  row.dataset.directPath = 'true';
+
+  const av = buildAvatarElement(p);
+
+  const main = document.createElement('div');
+  main.className = 'row-main';
+
+  const top = document.createElement('div');
+  top.className = 'row-top';
+
+  const title = document.createElement('span');
+  title.className = 'row-title';
+  title.textContent = p.displayName;
+  top.appendChild(title);
+
+  const badge = document.createElement('span');
+  badge.className = 'row-status is-attached';
+  badge.textContent = I18N.openLocalPath;
+  top.appendChild(badge);
+
+  const bottom = document.createElement('div');
+  bottom.className = 'row-bottom';
+
+  const pathSpan = document.createElement('span');
+  pathSpan.className = 'row-path';
+  pathSpan.textContent = p.shortPath;
+
+  const sep = document.createElement('span');
+  sep.className = 'row-meta-sep';
+  sep.textContent = '·';
+
+  const hintSpan = document.createElement('span');
+  hintSpan.className = 'row-meta-text';
+  hintSpan.textContent = I18N.directPathHint;
+  bottom.append(pathSpan, sep, hintSpan);
+
+  main.append(top, bottom);
+
+  const actions = document.createElement('div');
+  actions.className = 'row-actions';
+
+  const isNewMode = panelState && panelState.mode === 'newWindow';
+  const primaryBtn = document.createElement('button');
+  primaryBtn.type = 'button';
+  primaryBtn.className = 'row-primary-btn';
+  primaryBtn.title = isNewMode ? I18N.openInNewWindow : I18N.switchInCurrentWindow;
+  primaryBtn.appendChild(isNewMode ? ICONS.newWindow() : ICONS.thisWindow());
+  primaryBtn.appendChild(document.createTextNode(isNewMode ? I18N.newWindow : I18N.thisWindow));
+  primaryBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    openProjectPrimary(p);
+  });
+
+  const oppBtn = document.createElement('button');
+  oppBtn.type = 'button';
+  oppBtn.className = 'row-action-btn';
+  oppBtn.title = isNewMode ? I18N.switchInCurrentWindow : I18N.openInNewWindow;
+  oppBtn.setAttribute('aria-label', oppBtn.title);
+  oppBtn.appendChild(isNewMode ? ICONS.thisWindow() : ICONS.newWindow());
+  oppBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    openProjectOpposite(p);
+  });
+
+  const attBtn = document.createElement('button');
+  attBtn.type = 'button';
+  attBtn.className = 'row-action-btn';
+  attBtn.title = I18N.attach;
+  attBtn.setAttribute('aria-label', I18N.attach);
+  attBtn.appendChild(ICONS.attach());
+  attBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    post({ type: 'attach', projectId: p.id });
+  });
+
+  actions.append(primaryBtn, oppBtn, attBtn);
+  row.append(av, main, actions);
+
+  row.addEventListener('click', (e) => {
+    const me = e as MouseEvent;
+    if (me.metaKey || me.ctrlKey) {
+      openProjectOpposite(p);
+    } else if (me.altKey) {
+      post({ type: 'attach', projectId: p.id });
+    } else {
+      openProjectPrimary(p);
+    }
+  });
+
+  row.addEventListener('pointerenter', () => selectRow(rowIndex, false));
+  return row;
+}
+
 function buildProjectRow(match: FilteredProjectMatch, showGroupMeta: boolean) {
   const p = match.project;
   const row = document.createElement('div');
   const rowIndex = visibleRows.push(row) - 1;
   const isChecked = selectedProjectIds.has(p.id);
-  row.className = 'project-row' + (isChecked ? ' is-checked' : '');
+  row.className =
+    'project-row' + (isChecked ? ' is-checked' : '') + (p.missing ? ' is-missing' : '');
   row.setAttribute('role', 'option');
   row.setAttribute('aria-selected', 'false');
   row.dataset.projectId = p.id;
@@ -706,6 +858,13 @@ function buildProjectRow(match: FilteredProjectMatch, showGroupMeta: boolean) {
     brTxt.textContent = p.branch;
     br.appendChild(brTxt);
     top.appendChild(br);
+  }
+
+  if (p.missing) {
+    const st = document.createElement('span');
+    st.className = 'row-status is-missing';
+    st.textContent = I18N.missing;
+    top.appendChild(st);
   }
 
   if (p.isCurrent) {
@@ -766,6 +925,19 @@ function buildProjectRow(match: FilteredProjectMatch, showGroupMeta: boolean) {
   quickActions.className = 'row-quick-actions';
 
   const isNewMode = panelState && panelState.mode === 'newWindow';
+  const primaryBtn = document.createElement('button');
+  primaryBtn.type = 'button';
+  primaryBtn.className = 'row-primary-btn';
+  primaryBtn.title = isNewMode ? I18N.openInNewWindow : I18N.switchInCurrentWindow;
+  primaryBtn.setAttribute('aria-label', primaryBtn.title);
+  primaryBtn.appendChild(isNewMode ? ICONS.newWindow() : ICONS.thisWindow());
+  primaryBtn.appendChild(document.createTextNode(isNewMode ? I18N.newWindow : I18N.thisWindow));
+  primaryBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    openProjectPrimary(p);
+  });
+  quickActions.appendChild(primaryBtn);
+
   const oppBtn = document.createElement('button');
   oppBtn.type = 'button';
   oppBtn.className = 'row-action-btn';
@@ -907,18 +1079,33 @@ function renderEmptyState(isSearchOrFiltered: boolean) {
   desc.textContent = isSearchOrFiltered ? I18N.noMatchesHint : I18N.emptyHint;
 
   if (isSearchOrFiltered) {
+    const actionsWrap = document.createElement('div');
+    actionsWrap.className = 'empty-actions';
+
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = 'primary-btn empty-cta';
     btn.textContent = I18N.resetFilters;
     btn.addEventListener('click', () => {
       elSearch.value = '';
+      localPathCandidate = null;
       currentScope = 'all';
       saveUiState();
       renderAll();
       elSearch.focus();
     });
-    wrap.append(icon, title, desc, btn);
+
+    const isNewMode = panelState && panelState.mode === 'newWindow';
+    const openFolderBtn = document.createElement('button');
+    openFolderBtn.type = 'button';
+    openFolderBtn.className = 'secondary-btn';
+    openFolderBtn.textContent = isNewMode ? I18N.openFolderInNewWindow : I18N.openFolderInCurrentWindow;
+    openFolderBtn.addEventListener('click', () =>
+      post({ type: isNewMode ? 'openFolderInNewWindow' : 'openFolderInCurrentWindow' })
+    );
+
+    actionsWrap.append(btn, openFolderBtn);
+    wrap.append(icon, title, desc, actionsWrap);
   } else {
     const actionsWrap = document.createElement('div');
     actionsWrap.className = 'empty-actions';
@@ -1045,6 +1232,16 @@ function renderRows(panelState: PanelState) {
   }
 
   elCollapseToggle.hidden = true;
+  const trimmedQuery = query.trim();
+  const activeDirectCandidate =
+    localPathCandidate && localPathCandidate.query === trimmedQuery
+      ? localPathCandidate.project
+      : null;
+
+  if (activeDirectCandidate) {
+    elList.appendChild(buildDirectPathRow(activeDirectCandidate));
+  }
+
   const matches = filterAndRankProjects(panelState.projects, query, currentScope, currentSort);
   elScopeHeading.textContent = getCurrentScopeTitle();
   elScopeTotal.textContent = formatTpl(I18N.projectsCount, matches.length);
@@ -1056,7 +1253,7 @@ function renderRows(panelState: PanelState) {
     elMatchCount.hidden = true;
   }
 
-  if (matches.length === 0) {
+  if (matches.length === 0 && !activeDirectCandidate) {
     renderEmptyState(panelState.projects.length > 0);
     return;
   }
@@ -1079,6 +1276,7 @@ function renderAll(preferredId?: string) {
   renderIdentity();
   renderSidebar();
   updateModeAndSortControls();
+  updateMissingBar();
   renderList(preferredId);
 }
 
@@ -1089,15 +1287,21 @@ function moveSelection(delta: number) {
 // Wire static controls
 elSearch.addEventListener('input', () => {
   selectedIndex = -1;
+  saveUiState();
+  requestLocalPathCheck(elSearch.value);
   renderList();
 });
 
 elClearSearch.addEventListener('click', () => {
   elSearch.value = '';
+  localPathCandidate = null;
   selectedIndex = -1;
+  saveUiState();
   renderList();
   elSearch.focus();
 });
+
+elMissingPrune.addEventListener('click', () => post({ type: 'pruneMissing' }));
 
 elModeSwitch.addEventListener('click', (e) => {
   const btn = e.target instanceof Element && e.target.closest<HTMLElement>('.seg-btn');
@@ -1258,13 +1462,29 @@ document.addEventListener('keydown', (e) => {
     return;
   }
 
+  if (e.altKey && !e.metaKey && !e.ctrlKey && (e.code === 'KeyM' || e.key.toLowerCase() === 'm') && panelState) {
+    e.preventDefault();
+    const nextMode = panelState.mode === 'newWindow' ? 'currentWindow' : 'newWindow';
+    panelState.mode = nextMode;
+    post({ type: 'setMode', mode: nextMode });
+    updateModeAndSortControls();
+    renderList();
+    return;
+  }
+
   if (e.key === 'Enter' && selectedIndex >= 0 && panelState) {
-    const selectedProjectId = visibleRows[selectedIndex].dataset.projectId;
+    const selectedRow = visibleRows[selectedIndex];
+    const selectedProjectId = selectedRow.dataset.projectId;
     const activeEl = document.activeElement;
     if (activeEl && activeEl.tagName === 'BUTTON' && !activeEl.classList.contains('project-row')) {
       return;
     }
-    const proj = panelState.projects.find((p) => p.id === selectedProjectId);
+    const proj =
+      selectedRow.dataset.directPath === 'true' &&
+      localPathCandidate &&
+      localPathCandidate.project.id === selectedProjectId
+        ? localPathCandidate.project
+        : panelState.projects.find((p) => p.id === selectedProjectId);
     if (!proj) return;
     e.preventDefault();
     if (mod) {
@@ -1286,7 +1506,9 @@ document.addEventListener('keydown', (e) => {
       syncCheckedRows();
     } else if (elSearch.value.length > 0) {
       elSearch.value = '';
+      localPathCandidate = null;
       selectedIndex = -1;
+      saveUiState();
       renderList();
       elSearch.focus();
     } else {
@@ -1308,9 +1530,33 @@ window.addEventListener('message', (event) => {
       }
     }
     renderAll(msg.preferredFocusId);
+    if (elSearch.value.trim()) {
+      requestLocalPathCheck(elSearch.value);
+    }
     if (msg.focusSearch) {
       elSearch.focus();
       elSearch.select();
+    }
+  } else if (msg.type === 'localPathResolved') {
+    const query = typeof msg.query === 'string' ? msg.query : '';
+    if (query === elSearch.value.trim()) {
+      localPathCandidate = msg.candidate ? { query, project: msg.candidate } : null;
+      selectedIndex = -1;
+      renderList();
+    }
+  } else if (msg.type === 'existenceUpdated' && panelState && Array.isArray(msg.missingIds)) {
+    const missingSet = new Set<string>(msg.missingIds);
+    let changed = false;
+    for (const p of panelState.projects) {
+      const nextMissing = missingSet.has(p.id);
+      if (Boolean(p.missing) !== nextMissing) {
+        p.missing = nextMissing;
+        changed = true;
+      }
+    }
+    if (changed) {
+      updateMissingBar();
+      renderList();
     }
   } else if (msg.type === 'branchesUpdated' && panelState?.showGitBranch && msg.branches) {
     let changed = false;

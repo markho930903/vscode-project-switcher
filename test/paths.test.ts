@@ -6,7 +6,9 @@ import {
   inferProjectKind,
   inferProjectName,
   isRemotePath,
+  looksLikeLocalPathInput,
   makeProjectId,
+  parseLocalPathInput,
   toStoredPath,
 } from '../src/core/paths.js';
 
@@ -49,5 +51,30 @@ describe('paths', () => {
     assert.equal(inferProjectName('~/Projects/mono.code-workspace'), 'mono');
     assert.equal(inferProjectKind('~/Projects/app'), 'folder');
     assert.equal(inferProjectName('~/Projects/app'), 'app');
+  });
+
+  it('detects and parses explicit local path inputs including quoted paths', () => {
+    assert.equal(looksLikeLocalPathInput('~/Projects/new-app'), true);
+    assert.equal(looksLikeLocalPathInput('"/Users/alice/Projects/new-app"'), true);
+    assert.equal(looksLikeLocalPathInput("'/opt/repo'"), true);
+    assert.equal(looksLikeLocalPathInput('C:\\Users\\Alice\\repo'), true);
+    assert.equal(looksLikeLocalPathInput('file:///Users/alice/Projects/new-app'), true);
+    assert.equal(looksLikeLocalPathInput('my-project'), false);
+    assert.equal(looksLikeLocalPathInput('vscode-remote://ssh-remote+box/app'), false);
+
+    const parsed = parseLocalPathInput('"/Users/alice/Projects/new-app/"', home);
+    assert.deepEqual(parsed, {
+      id: '~/Projects/new-app',
+      storedPath: '~/Projects/new-app',
+      resolvedPath: '/Users/alice/Projects/new-app',
+      shortPath: '~/Projects/new-app',
+      name: 'new-app',
+      kind: 'folder',
+    });
+
+    const parsedWs = parseLocalPathInput('~/Projects/mono.code-workspace', home);
+    assert.equal(parsedWs?.kind, 'workspace');
+    assert.equal(parsedWs?.name, 'mono');
+    assert.equal(parseLocalPathInput('just-a-query', home), undefined);
   });
 });

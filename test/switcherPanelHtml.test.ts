@@ -25,6 +25,7 @@ const MOCK_I18N: PanelI18n = {
   addProjectToGroup: 'Add Project to Group',
   manageScanRoots: 'Manage Scan Folders...',
   restoreHidden: 'Restore Hidden',
+  openFolderInCurrentWindow: 'Open Folder in Current Window...',
   openFolderInNewWindow: 'Open Folder in New Window...',
   openEmptyNewWindow: 'Open Empty New Window',
   addWorkspaceFile: 'Add Workspace File...',
@@ -39,6 +40,10 @@ const MOCK_I18N: PanelI18n = {
   noOpenProjectHint: 'Choose a project from the list to open',
   active: 'Active',
   attached: 'Attached',
+  missing: 'Missing',
+  missingProjectsBanner: '{0} project path(s) not found on disk',
+  openLocalPath: 'Open Local Path',
+  directPathHint: 'Direct local path · Recorded in Recent',
   switchInCurrentWindow: 'Switch in Current Window',
   openInNewWindow: 'Open in New Window',
   attach: 'Attach to Current Workspace',
@@ -76,6 +81,7 @@ const MOCK_I18N: PanelI18n = {
   openHint: 'Open',
   oppositeHint: 'Opposite Window',
   attachHint: 'Attach',
+  toggleModeHint: 'Toggle Mode',
   closeHint: 'Close',
 };
 
@@ -109,6 +115,8 @@ describe('switcherPanelHtml', () => {
     assert.ok(html.includes('id="search-input"'));
     assert.ok(html.includes('id="mode-switch"'));
     assert.ok(html.includes('id="batch-bar"'));
+    assert.ok(html.includes('id="missing-bar"'));
+    assert.ok(html.includes('data-host-action="openFolderInCurrentWindow"'));
     assert.ok(html.includes('id="btn-restore-hidden"'));
     assert.ok(html.includes('id="project-list"'));
     assert.ok(html.includes('id="context-menu" popover="auto"'));
@@ -196,9 +204,14 @@ describe('switcherPanelHtml', () => {
       entryPoints: ['src/vscode/switcherPanelClient.ts'], platform: 'browser',
       bundle: true, write: false, minify: true,
     });
+    let persistedState: unknown = undefined;
     runInNewContext(bundle.outputFiles[0].text, {
       window, document, HTMLElement: ElementStub,
-      acquireVsCodeApi: () => ({ getState() {}, postMessage: messages.push.bind(messages) }),
+      acquireVsCodeApi: () => ({
+        getState: () => persistedState,
+        setState: (s: unknown) => { persistedState = s; },
+        postMessage: messages.push.bind(messages),
+      }),
     });
     assert.equal(messages.pop()?.type, 'ready');
     const projects = ['foo', 'bar'].map((id) => ({
@@ -268,6 +281,7 @@ describe('switcherPanelHtml', () => {
 
     const firstSection = getEl('project-list').children[0];
     const firstRow = firstSection.children[1];
+    assert.ok(firstRow.querySelector('.row-primary-btn'));
     firstRow.dispatchEvent(makeDragEvent('dragstart'));
     g2Row.dispatchEvent(makeDragEvent('dragover'));
     g2Row.dispatchEvent(makeDragEvent('drop'));
@@ -275,6 +289,51 @@ describe('switcherPanelHtml', () => {
       type: 'assignProjectsToGroup',
       projectIds: ['foo'],
       groupId: 'g2',
+    });
+
+    // Existence update displays missing bar and marks row as missing
+    send({ type: 'existenceUpdated', missingIds: ['bar'] });
+    assert.equal(getEl('missing-bar').hidden, false);
+    assert.ok(getEl('missing-bar-text').textContent.includes('1'));
+
+    // Alt+M toggles window mode and notifies host
+    document.dispatchEvent(
+      Object.assign(new Event('keydown'), { key: 'm', code: 'KeyM', altKey: true, isComposing: false })
+    );
+    assert.deepEqual(JSON.parse(JSON.stringify(messages.pop())), {
+      type: 'setMode',
+      mode: 'newWindow',
+    });
+
+    // Direct local path search posts checkLocalPath and renders selectable direct path row
+    search.value = '~/Projects/brand-new';
+    search.dispatchEvent(new Event('input'));
+    assert.equal((persistedState as { query?: string })?.query, '~/Projects/brand-new');
+    assert.deepEqual(JSON.parse(JSON.stringify(messages.pop())), {
+      type: 'checkLocalPath',
+      query: '~/Projects/brand-new',
+    });
+    send({
+      type: 'localPathResolved',
+      query: '~/Projects/brand-new',
+      candidate: {
+        id: '~/Projects/brand-new',
+        name: 'brand-new',
+        displayName: 'brand-new',
+        shortPath: '~/Projects/brand-new',
+        resolvedPath: '/home/Projects/brand-new',
+        kind: 'folder',
+        pinned: false,
+        source: 'recent',
+        isCurrent: false,
+        isAttached: false,
+        avatar: { initials: 'BN', gradientFrom: '#3574F0', gradientTo: '#5E4CE6' },
+      },
+    });
+    key('Enter');
+    assert.deepEqual(JSON.parse(JSON.stringify(messages.pop())), {
+      type: 'openNewWindow',
+      projectId: '~/Projects/brand-new',
     });
   });
 });

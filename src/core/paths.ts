@@ -180,3 +180,78 @@ export function formatShortPath(storedPath: string, homeDir: string): string {
   // Ensure even already-expanded paths under homeDir get compacted to ~/
   return toStoredPath(fromStoredPath(trimmed, homeDir), homeDir);
 }
+
+function stripWrappingQuotes(raw: string): string {
+  const trimmed = raw.trim();
+  if (
+    trimmed.length >= 2 &&
+    ((trimmed.startsWith('"') && trimmed.endsWith('"')) ||
+      (trimmed.startsWith("'") && trimmed.endsWith("'")))
+  ) {
+    return trimmed.slice(1, -1).trim();
+  }
+  return trimmed;
+}
+
+/**
+ * Checks whether a user-typed query looks like an explicit local filesystem path or file:// URI.
+ */
+export function looksLikeLocalPathInput(raw: string): boolean {
+  const unquoted = stripWrappingQuotes(raw);
+  if (!unquoted || isRemotePath(unquoted)) {
+    return false;
+  }
+  if (
+    unquoted === '~' ||
+    unquoted.startsWith('~/') ||
+    unquoted.startsWith('~\\') ||
+    unquoted.startsWith('/') ||
+    unquoted.startsWith('\\\\') ||
+    unquoted.toLowerCase().startsWith('file://')
+  ) {
+    return true;
+  }
+  return /^[a-zA-Z]:[\\/]/.test(unquoted);
+}
+
+export interface ParsedLocalPathInput {
+  id: string;
+  storedPath: string;
+  resolvedPath: string;
+  shortPath: string;
+  name: string;
+  kind: 'folder' | 'workspace';
+}
+
+/**
+ * Parses a path-like user input into normalized local project metadata without touching the filesystem.
+ */
+export function parseLocalPathInput(
+  raw: string,
+  homeDir: string
+): ParsedLocalPathInput | undefined {
+  if (!looksLikeLocalPathInput(raw)) {
+    return undefined;
+  }
+  const unquoted = stripWrappingQuotes(raw);
+  const storedPath = toStoredPath(unquoted, homeDir);
+  if (!storedPath || isRemotePath(storedPath)) {
+    return undefined;
+  }
+  const resolvedPath = fromStoredPath(storedPath, homeDir);
+  if (!resolvedPath) {
+    return undefined;
+  }
+  const kind = inferProjectKind(storedPath);
+  if (kind === 'remote') {
+    return undefined;
+  }
+  return {
+    id: makeProjectId(storedPath),
+    storedPath,
+    resolvedPath,
+    shortPath: formatShortPath(storedPath, homeDir),
+    name: inferProjectName(storedPath),
+    kind,
+  };
+}
